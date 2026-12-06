@@ -1,0 +1,24 @@
+== security headers ==
+Cache-Control: no-cache
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
+Permissions-Policy: geolocation=(), microphone=(), camera=()
+Referrer-Policy: same-origin
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+== CSRF missing ==
+403
+== unauthenticated API ==
+401
+== unauthenticated SSE ==
+401
+== HTTP/2 prior knowledge ==
+000
+== API cache-control ==
+Cache-Control: no-store
+== request smuggling CL+TE (raw) ==
+HTTP/1.1 400 Bad Request
+== prototype pollution keys ==
+400
+== login timing: unknown account vs wrong password (20 each, seconds) ==
+unknown 0.0208
+known   0.0202

@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dockyard-postgres
+    restart: unless-stopped
+    ports:
+      # Loopback only: the database is not exposed on the network.
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_USER: dockyard
+      POSTGRES_PASSWORD: dockyard
+      POSTGRES_DB: dockyard
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - dockyard-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dockyard -d dockyard"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  dockyard-pgdata:
+    name: dockyard-pgdata

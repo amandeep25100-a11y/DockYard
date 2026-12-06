@@ -1,0 +1,9 @@
+{
+  "name": "dockyard-node-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Demo Node.js service for Dockyard",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

@@ -1,0 +1,26 @@
+# Build output
+/bin/
+/dist/
+*.test
+coverage.out
+coverage.html
+
+# Local toolchain (installed by scripts/bootstrap.sh, never committed)
+/.toolchain/
+
+# Local secrets and state
+/.env
+/secrets/
+/build-data/
+/node_modules/
+/web/node_modules/
+/.run/
+
+# Example apps are real repositories created by scripts/make-examples.sh
+/examples/*/.git/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,2 @@
+# Intentionally empty: this demo uses only the Python standard library.
+# Dockyard's Python detection still installs requirements.txt when present.

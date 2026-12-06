@@ -1,0 +1,94 @@
+# Changelog
+
+All notable changes to Dockyard. The project is pre-1.0 and follows a
+hand-maintained changelog rather than generated release notes.
+
+## [0.1.0] — 2026-12-06
+
+First working vertical slice: build, deploy, route, observe, roll back.
+
+### Added
+
+- Go control plane (`dockyard-api`), execution plane (`dockyard-worker`) and edge
+  proxy (`dockyard-proxy`), with PostgreSQL as the durable queue and state store.
+- Email/password authentication with Argon2id, opaque sessions, per-session CSRF
+  tokens, login and API rate limiting, audit and security events.
+- Projects from local Git repositories; optional GitHub OAuth/webhook integration
+  (not exercised without credentials).
+- Build detection for Dockerfiles, Go, Node and Python; BuildKit image builds with
+  persisted logs, commit metadata and image digests.
+- Container lifecycle with CPU/memory/PID limits, health checks, runtime logs,
+  restart and stop actions through durable runtime jobs.
+- Deployment state machine with persisted transitions, events, cancellation and
+  rollback by image reuse.
+- Zero-downtime promotion: atomic traffic switch, one `RUNNING` deployment per
+  project enforced by a partial unique index.
+- Health-aware edge routing on `*.localhost`, per-request metrics and 503 for
+  unavailable applications.
+- Reconciliation (routes repaired, terminal containers retired, orphans reported),
+  lease-based build recovery, stalled-deployment reaper and retention pruning.
+- Dashboard (React/TypeScript, bundled with Bun): project list and detail,
+  deployments, logs with SSE streaming and download, infrastructure, security,
+  settings, about. Design-token system with dark and light themes.
+- Six reproducible demo scenarios with assertions (`scripts/demo.sh`) and captured
+  output in `docs/demo-output.txt`.
+- Integration tests for tenant isolation, deployment idempotency, exclusive job
+  claiming, promotion races and the database username constraint.
+- Documentation: architecture, API, database, threat model, 20-item security
+  assessment, 20-item compliance review, benchmarks, implementation status,
+  privacy/cookie/terms templates, dependency inventory.
+
+### Changed
+
+- Replaced the planned Caddy/Traefik edge with a Go proxy so health-aware routing
+  and request metrics are part of the product; TLS is consequently not implemented
+  and is documented as such.
+- Omitted Redis: PostgreSQL `SKIP LOCKED` leases cover queueing, recovery and
+  idempotency.
+- Used Server-Sent Events instead of WebSockets for one-directional log streaming.
+- Dashboard built with Bun and hand-written CSS tokens instead of Vite + Tailwind,
+  because no Node.js toolchain was installed and token parity is easier to audit.
+- Raised `--faint` and `--border-strong` contrast tokens after a WCAG audit
+  (captions 4.06→4.99 dark / 3.84→4.81 light; borders 1.6→3.32 / 1.67→3.17).
+- CPU percentage is now measured between consecutive samples of the cumulative
+  Docker counter instead of using `precpu_stats`, which one-shot stats can leave
+  empty and which produced meaningless near-zero values.
+
+### Fixed
+
+- **Crash detection:** `state.Active` omitted `RUNNING`, so a killed container was
+  noted repeatedly but the deployment never moved to `FAILED`. RUNNING is now
+  active and `RUNNING → FAILED` is covered by a test.
+- **Concurrent promotion:** two deployments could both end `RUNNING` because each
+  promoted itself. Promotion is now a single transaction (project row lock,
+  supersede, conditional RUNNING update, route switch) guarded by a partial unique
+  index; losers are `SUPERSEDED`, and their containers are retired after commit.
+- **Supersede rollback:** returning the "superseded" sentinel from inside the
+  transaction rolled back the state change. The stale path now commits and reports
+  afterwards.
+- **Stalled deployments:** a worker death between container start and route switch
+  left a deployment in `DEPLOYING` forever; a 5-minute reaper now fails it with a
+  reason and retires its container.
+- **Rollback SQL:** the rollback event used `+` for string concatenation, which
+  PostgreSQL rejected as an ambiguous operator; corrected to `||` with a cast.
+- **Route availability:** a route pointing at a failed deployment now returns 503
+  instead of 404, and the edge cache expires within one second.
+- **Rollback to the live deployment** is rejected with `409 already_live` and the
+  action is no longer offered in the table for the currently serving deployment.
+- **Container cleanup:** containers belonging to terminal deployments are retired
+  during reconciliation, with an auditable drift record.
+
+### Security
+
+- Webhook HMAC verification, delivery-id replay protection and project resolution
+  by repository id + branch.
+- AES-256-GCM for environment values with context binding and an external key file.
+- Strict CSP, `no-store` on API responses, HttpOnly/SameSite cookies, CSRF origin
+  check, constant-time token comparison, dummy-hash login timing equalization.
+- Ambiguous request framing is rejected at the API; the edge re-frames requests.
+- Account deletion re-authenticates and cascades user-owned data; verified live.
+
+### Known issues
+
+See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-defects-and-limitations)
+and [docs/SECURITY_ASSESSMENT.md](docs/SECURITY_ASSESSMENT.md#residual-risks).

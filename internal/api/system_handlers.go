@@ -1,0 +1,284 @@
+package api
+
+import (
+	"net/http"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dockyard/dockyard/internal/store"
+)
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	status := map[string]any{"status": "ok"}
+	code := http.StatusOK
+	dbCtx, cancel := contextWithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := s.St.Pool().Ping(dbCtx); err != nil {
+		status["database"] = "unreachable"
+		status["status"] = "degraded"
+		code = http.StatusServiceUnavailable
+	} else {
+		status["database"] = "ok"
+	}
+	dockerCtx, cancel2 := contextWithTimeout(ctx, 3*time.Second)
+	defer cancel2()
+	if err := s.DK.Ping(dockerCtx); err != nil {
+		status["docker"] = "unreachable"
+		status["status"] = "degraded"
+		if code == http.StatusOK {
+			code = http.StatusServiceUnavailable
+		}
+	} else {
+		status["docker"] = "ok"
+		status["docker_api"] = s.DK.Version()
+	}
+	writeJSON(w, code, status)
+}
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
+	count, _ := s.St.UserCount(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"product":             "Dockyard",
+		"tagline":             "Ship applications. Own your infrastructure.",
+		"version":             s.version(),
+		"github_configured":   s.GH.Configured(),
+		"webhooks_configured": s.Cfg.GitHubWebhookSecret != "",
+		"registration_open":   count == 0 || envBool("DOCKYARD_ALLOW_REGISTRATION"),
+		"first_run":           count == 0,
+		"public_host":         s.Cfg.PublicHost,
+		"proxy_port":          s.Cfg.ProxyPort,
+		"local_only_domain":   s.Cfg.LocalOnlyDomain(),
+		"tls":                 false,
+		"tls_note":            "Dockyard terminates plain HTTP here; put a TLS terminator in front for public hosts.",
+	})
+}
+
+func (s *Server) version() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		v := info.Main.Version
+		if v == "" || v == "(devel)" {
+			for _, setting := range info.Settings {
+				if setting.Key == "vcs.revision" && len(setting.Value) >= 7 {
+					return "dev+" + setting.Value[:7]
+				}
+			}
+			return "dev"
+		}
+		return v
+	}
+	return "dev"
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	orgID, _, err := s.orgFor(r)
+	if err != nil {
+		forbidden(w, "forbidden", "no workspace available for this account")
+		return
+	}
+	ov, err := s.St.OverviewForOrg(r.Context(), orgID)
+	if err != nil {
+		serverErr(w, s.Log, "overview", err)
+		return
+	}
+	ov.Traffic.WindowStart = time.Now().Add(-time.Hour)
+	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) infrastructure(w http.ResponseWriter, r *http.Request) {
+	orgID, _, err := s.orgFor(r)
+	if err != nil {
+		forbidden(w, "forbidden", "no workspace available for this account")
+		return
+	}
+	containers, err := s.St.LiveContainers(r.Context(), orgID)
+	if err != nil {
+		serverErr(w, s.Log, "list containers", err)
+		return
+	}
+	ids := make([]string, 0, len(containers))
+	for _, c := range containers {
+		ids = append(ids, c.DeploymentID)
+	}
+	metrics, _ := s.St.LatestMetrics(r.Context(), ids)
+	workers, _ := s.St.WorkerPresence(r.Context())
+	queue, _ := s.St.QueueDepth(r.Context())
+	drift, _ := s.St.OpenDrifts(r.Context(), 50)
+	disk := diskUsage("/")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"containers":              containers,
+		"metrics":                 metrics,
+		"workers":                 workers,
+		"queue_depth":             queue,
+		"drift":                   drift,
+		"docker":                  map[string]any{"api_version": s.DK.Version(), "host": redactDockerHost(s.Cfg.DockerHost)},
+		"metric_source":           "docker-engine:/containers/{id}/stats",
+		"metric_interval_seconds": int(s.Cfg.MetricsInterval.Seconds()),
+		"host": map[string]any{
+			"cpus": runtime.NumCPU(), "go_version": runtime.Version(),
+			"os": runtime.GOOS, "arch": runtime.GOARCH,
+		},
+		"disk": disk,
+		"process": map[string]any{
+			"uptime_seconds": int(time.Since(s.started).Seconds()),
+			"goroutines":     runtime.NumGoroutine(),
+		},
+	})
+}
+
+func (s *Server) securityEvents(w http.ResponseWriter, r *http.Request) {
+	u := user(r)
+	limit := 100
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 200 {
+		limit = v
+	}
+	var (
+		events []store.SecurityEvent
+		err    error
+	)
+	if u.IsAdmin {
+		events, err = s.St.ListSecurityEvents(r.Context(), limit)
+	} else {
+		orgID, _, oerr := s.orgFor(r)
+		if oerr != nil {
+			forbidden(w, "forbidden", "no workspace available for this account")
+			return
+		}
+		events, err = s.St.ListSecurityEventsForOrg(r.Context(), orgID, limit)
+	}
+	if err != nil {
+		serverErr(w, s.Log, "security events", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events, "scope": adminScope(u.IsAdmin)})
+}
+
+func adminScope(admin bool) string {
+	if admin {
+		return "instance"
+	}
+	return "workspace"
+}
+
+func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
+	orgID, _, err := s.orgFor(r)
+	if err != nil {
+		forbidden(w, "forbidden", "no workspace available for this account")
+		return
+	}
+	logs, err := s.St.ListAuditLogs(r.Context(), orgID, 100)
+	if err != nil {
+		serverErr(w, s.Log, "audit logs", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+}
+
+func (s *Server) drift(w http.ResponseWriter, r *http.Request) {
+	items, err := s.St.OpenDrifts(r.Context(), 100)
+	if err != nil {
+		serverErr(w, s.Log, "drift", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"drift": items})
+}
+
+func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	stat := s.St.Pool().Stat()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":          s.version(),
+		"go_version":       runtime.Version(),
+		"goroutines":       runtime.NumGoroutine(),
+		"heap_alloc_bytes": mem.HeapAlloc,
+		"uptime_seconds":   int(time.Since(s.started).Seconds()),
+		"database": map[string]any{
+			"total_conns": stat.TotalConns(), "idle_conns": stat.IdleConns(),
+			"acquired_conns": stat.AcquiredConns(), "max_conns": stat.MaxConns(),
+		},
+		"docker_api": s.DK.Version(),
+		"disk":       diskUsage("/"),
+		"worker_id":  s.Cfg.WorkerID,
+	})
+}
+
+func diskUsage(path string) map[string]any {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(path, &fs); err != nil {
+		return map[string]any{"available": false, "reason": "statfs failed"}
+	}
+	total := fs.Blocks * uint64(fs.Bsize)
+	free := fs.Bavail * uint64(fs.Bsize)
+	used := total - free
+	pct := 0.0
+	if total > 0 {
+		pct = float64(used) / float64(total) * 100
+	}
+	return map[string]any{
+		"available": true, "path": path,
+		"total_bytes": total, "used_bytes": used, "free_bytes": free,
+		"used_percent": pct,
+		"source":       "statfs(" + path + ")",
+	}
+}
+
+// cleanupOrphans removes managed containers the database does not know about.
+// This is the only automatic-ish deletion path and it requires an explicit
+// admin request, is idempotent, and is audited per container.
+func (s *Server) cleanupOrphans(w http.ResponseWriter, r *http.Request) {
+	u := user(r)
+	if !u.IsAdmin {
+		forbidden(w, "admin_required", "only an instance administrator can remove orphan containers")
+		return
+	}
+	orgID, _, _ := s.orgFor(r)
+	live, err := s.St.AllLiveContainers(r.Context())
+	if err != nil {
+		serverErr(w, s.Log, "list containers", err)
+		return
+	}
+	known := map[string]bool{}
+	for _, c := range live {
+		known[c.Name] = true
+	}
+	managed, err := s.DK.ListContainers(r.Context(), map[string]string{"dockyard.managed": "true"})
+	if err != nil {
+		serverErr(w, s.Log, "list docker containers", err)
+		return
+	}
+	removed := []string{}
+	for _, dc := range managed {
+		name := strings.TrimPrefix(firstString(dc.Names), "/")
+		if known[name] {
+			continue
+		}
+		if err := s.DK.RemoveContainer(r.Context(), dc.ID, true); err != nil {
+			s.Log.Warn("remove orphan", "container", name, "error", err)
+			continue
+		}
+		removed = append(removed, name)
+		_ = s.St.ResolveDrift(r.Context(), "container_orphan", name)
+		s.St.Audit(r.Context(), orgID, u.ID, "container.orphan_removed", "container", name,
+			map[string]any{"docker_id": dc.ID}, clientIP(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "count": len(removed)})
+}
+
+func firstString(vals []string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func redactDockerHost(host string) string {
+	if host == "" {
+		return "unix:///var/run/docker.sock"
+	}
+	return host
+}

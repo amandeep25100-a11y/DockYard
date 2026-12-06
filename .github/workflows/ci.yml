@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dockyard
+          POSTGRES_PASSWORD: dockyard
+          POSTGRES_DB: dockyard
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dockyard -d dockyard"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal tests benchmarks)"
+      - name: vet
+        run: go vet ./...
+      - name: unit tests
+        run: go test ./internal/... -count=1
+      - name: integration tests
+        env:
+          DOCKYARD_TEST_DATABASE_URL: postgres://dockyard:dockyard@127.0.0.1:5432/dockyard?sslmode=disable
+        run: go test ./tests/integration/... -count=1 -v
+      - name: build binaries
+        run: |
+          go build -o /tmp/dockyard-api ./cmd/dockyard-api
+          go build -o /tmp/dockyard-worker ./cmd/dockyard-worker
+          go build -o /tmp/dockyard-proxy ./cmd/dockyard-proxy
+          go build -o /tmp/loadtest ./benchmarks/loadtest
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: install
+        working-directory: web
+        run: bun install --frozen-lockfile
+      - name: typecheck
+        working-directory: web
+        run: bun x tsc --noEmit -p .
+      - name: bundle
+        run: bun build web/index.html --outdir /tmp/dockyard-web --minify --target browser

@@ -1,0 +1,44 @@
+  [32mPASS[0m authenticated as aman@dockyard.local
+  [32mPASS[0m project 40abd800-983e-42ff-bff1-411b894e6823
+
+== Scenario A — successful deployment ==
+  state=RUNNING after 9s
+  [32mPASS[0m deployment #39 is RUNNING; edge served version 2.0.0 with HTTP 200
+
+== Scenario B — successful upgrade, then a real build failure ==
+  [32mPASS[0m go-api is already at 2.0.0
+  state=RUNNING after 9s
+  [32mPASS[0m upgrade served 2.0.0; previous deployment is SUPERSEDED
+  [32mPASS[0m created broken-build branch (8f514c4)
+  state=FAILED after 6s
+  [32mPASS[0m build failed with the real compiler error; live deployment #40 still serves 2.0.0
+
+== Scenario C — container crash is detected ==
+  [32mPASS[0m killed container b23abf440fd1
+  [32mPASS[0m deployment marked FAILED: container exited with code 137
+  [32mPASS[0m edge returned 503 and did not forward traffic
+
+== Scenario D — rollback to the previous image ==
+  state=RUNNING after 3s
+  [32mPASS[0m rollback deployment #42 serves 1.0.0 and records rollback_of=9c405a89-0c64-4d13-8aaf-b4a80da8168f
+
+== Scenario E — concurrent deployments ==
+  [32mPASS[0m queued deployments: a6541ff9-e837-4d3e-bf8d-65237a6bc20c c19c9e43-9007-4074-93f6-01473dffb4ff c20005a7-20c8-4330-9781-120fd9f6bd1a
+  state=SUPERSEDED after 9s
+  state=RUNNING after 0s
+  state=RUNNING after 6s
+  [32mPASS[0m all three completed with exactly one RUNNING deployment
+  #43 created 2026-12-06T13:39:19.188325+05:30 build 7139ms deploy 153ms
+  #44 created 2026-12-06T13:39:19.204801+05:30 build 7047ms deploy 168ms
+  #45 created 2026-12-06T13:39:19.218296+05:30 build 6039ms deploy 153ms
+
+== Scenario F — measured resource usage under controlled load ==
+  [32mPASS[0m completed 24 concurrent 800ms CPU-bound requests
+  [32mPASS[0m peak measured CPU for deployment #45: 3.0484848022460938% (Docker stats samples)
+
+== Final state ==
+  live deployment: #45, version served: 2.0.0, HTTP 200
+  project: http://go-api.localhost:8080
+
+All scenario assertions passed.
+EXIT=0
