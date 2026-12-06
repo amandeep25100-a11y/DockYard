@@ -131,3 +131,17 @@ func TestNoMarkersIsExplicitError(t *testing.T) {
 		t.Fatalf("expected actionable ambiguity error, got %v", err)
 	}
 }
+
+func TestRepositoryDockerfilePathIsResolvedInsideCheckout(t *testing.T) {
+	dir := t.TempDir()
+	if got, want := resolveDockerfilePath(dir, "Dockerfile"), filepath.Join(dir, "Dockerfile"); got != want {
+		t.Fatalf("relative Dockerfile path = %q, want %q", got, want)
+	}
+	if got, want := resolveDockerfilePath(dir, "deploy/Dockerfile.prod"), filepath.Join(dir, "deploy/Dockerfile.prod"); got != want {
+		t.Fatalf("nested Dockerfile path = %q, want %q", got, want)
+	}
+	abs := filepath.Join(dir, "Dockerfile")
+	if got := resolveDockerfilePath(dir, abs); got != abs {
+		t.Fatalf("absolute Dockerfile path = %q, want %q", got, abs)
+	}
+}

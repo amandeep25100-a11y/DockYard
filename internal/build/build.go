@@ -190,6 +190,16 @@ func portOr(p, def int) int {
 	return def
 }
 
+// resolveDockerfilePath makes a repository Dockerfile absolute inside the
+// checkout. docker build runs from the workspace directory, so a relative path
+// would be resolved there and BuildKit would fail to load the file.
+func resolveDockerfilePath(repoDir, name string) string {
+	if name == "" || filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(repoDir, name)
+}
+
 var exposeRe = regexp.MustCompile(`(?im)^\s*EXPOSE\s+([0-9]{1,5})`)
 
 func portFromDockerfile(path string) int {
@@ -338,6 +348,8 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 				logf("system", "generated> "+line)
 			}
 		}
+	} else {
+		dockerfile = resolveDockerfilePath(repoDir, dockerfile)
 	}
 
 	if req.OnBuildStart != nil {

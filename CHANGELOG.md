@@ -31,6 +31,12 @@ for the measured evidence and remaining limitations.
   path per 60 seconds; a burst no longer writes thousands of identical rows.
 - **SPA fallback:** unknown `POST` paths return 404 instead of 200 with the
   dashboard HTML (`POST /graphql` previously looked like a valid endpoint).
+- **Repository Dockerfiles:** a Dockerfile shipped by the repository (or named
+  in `build_config.dockerfile`) was passed to `docker build` as a relative path
+  while the command runs in the workspace directory, so BuildKit reported
+  `open Dockerfile: no such file or directory`. The path is now resolved inside
+  the checkout, and a regression test covers relative, nested and absolute
+  names.
 - **Integration-test debris:** the suite removes its `itest-%` drift rows.
 
 ### Changed
