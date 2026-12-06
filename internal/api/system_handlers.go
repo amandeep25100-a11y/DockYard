@@ -86,6 +86,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ov.Traffic.WindowStart = time.Now().Add(-time.Hour)
+	ov.MetricIntervalS = int(s.Cfg.MetricsInterval.Seconds())
 	writeJSON(w, http.StatusOK, ov)
 }
 

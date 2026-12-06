@@ -145,6 +145,10 @@ func (s *Server) cancelDeployment(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, s.Log, "cancel deployment", err)
 		return
 	}
+	// A job that has not been claimed will never be claimed now that the
+	// deployment is terminal; close it so queue depth reflects reality. A
+	// running build observes the CANCELLED state and exits on its own.
+	_ = s.St.CancelBuildJob(r.Context(), dep.ID, "deployment cancelled by operator")
 	s.St.Audit(r.Context(), orgID, userID(r), "deployment.cancelled", "deployment", dep.ID, nil, clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true, "state": string(state.Cancelled)})
 }

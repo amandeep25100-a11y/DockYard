@@ -115,6 +115,7 @@ export interface Container {
   state: string;
   health: string;
   exit_code?: number;
+  restart_count: number;
   stop_reason: string;
   created_at: string;
   updated_at: string;

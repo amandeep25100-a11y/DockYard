@@ -151,6 +151,14 @@ func (s *Store) DeleteProject(ctx context.Context, orgID, projectID string) erro
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
+		// Close route drift for this project's hostnames before the routes are
+		// deleted; otherwise the reports would describe resources that no
+		// longer exist and could never be resolved by reconciliation.
+		if _, err := tx.Exec(ctx, `UPDATE drift_reports SET resolved_at=now()
+			WHERE resolved_at IS NULL AND kind IN ('route_unavailable','route_stale')
+			  AND detail->>'resource' IN (SELECT hostname FROM routes WHERE project_id=$1::uuid)`, projectID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM routes WHERE project_id=$1::uuid`, projectID); err != nil {
 			return err
 		}

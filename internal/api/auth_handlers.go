@@ -94,8 +94,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	key := clientIP(r) + "|" + email
 	if !s.loginLimiter.Allow(key) {
-		s.St.SecurityEvent(r.Context(), "login_rate_limited", "warning", "", "", clientIP(r),
-			map[string]any{"email": email})
+		if s.noteRateLimit("login|" + key) {
+			s.St.SecurityEvent(r.Context(), "login_rate_limited", "warning", "", "", clientIP(r),
+				map[string]any{"email": email, "coalesced_window": "60s"})
+		}
 		w.Header().Set("Retry-After", fmt.Sprint(int(s.loginLimiter.RetryAfter(key).Seconds())+1))
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return

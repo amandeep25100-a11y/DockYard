@@ -199,6 +199,30 @@ func (s *Store) ResolveDrift(ctx context.Context, kind, resource string) error {
 		WHERE kind=$1 AND resolved_at IS NULL AND detail->>'resource'=$2`, kind, resource)
 }
 
+// ResolveDriftsNotIn closes open reports of one kind whose resource is no
+// longer observed. Reconciliation calls it for orphan containers so a report
+// cannot outlive the condition it describes.
+func (s *Store) ResolveDriftsNotIn(ctx context.Context, kind string, resources []string) error {
+	if resources == nil {
+		resources = []string{}
+	}
+	return s.exec(ctx, `UPDATE drift_reports SET resolved_at=now()
+		WHERE kind=$1 AND resolved_at IS NULL AND NOT (detail->>'resource' = ANY($2::text[]))`, kind, resources)
+}
+
+// ResolveProjectDrifts closes reports tied to any deployment of a project. A
+// successful new deployment is a new observed state for the whole project, so
+// container reports left by earlier failed or superseded attempts are stale.
+func (s *Store) ResolveProjectDrifts(ctx context.Context, projectID string, kinds []string) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	return s.exec(ctx, `UPDATE drift_reports SET resolved_at=now()
+		WHERE resolved_at IS NULL AND kind = ANY($2::text[])
+		  AND detail->>'deployment_id' IN (
+		      SELECT id::text FROM deployments WHERE project_id=$1::uuid)`, projectID, kinds)
+}
+
 func (s *Store) OpenDrifts(ctx context.Context, limit int) ([]Drift, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, kind, detail, detected_at FROM drift_reports

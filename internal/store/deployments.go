@@ -575,6 +575,17 @@ func (s *Store) HeartbeatJob(ctx context.Context, jobID int64, workerID string, 
 	return nil
 }
 
+// CancelBuildJob closes the build job of a deployment cancelled by an
+// operator. Without this a deployment cancelled while still QUEUED would keep a
+// claimable-looking job row that no worker can ever claim (ClaimJob joins on
+// the deployment's QUEUED state), inflating queue depth indefinitely.
+func (s *Store) CancelBuildJob(ctx context.Context, deploymentID, reason string) error {
+	return s.exec(ctx, `UPDATE build_jobs SET state='cancelled', last_error=$2,
+		lease_expires_at=NULL, updated_at=now()
+		WHERE deployment_id=$1::uuid AND state IN ('queued','leased','running')`,
+		deploymentID, truncate(reason, 500))
+}
+
 func (s *Store) FinishJob(ctx context.Context, jobID int64, jobState, lastError string) error {
 	if jobState != "succeeded" && jobState != "failed" && jobState != "cancelled" {
 		return fmt.Errorf("invalid job state %q", jobState)

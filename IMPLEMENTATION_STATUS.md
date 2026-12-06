@@ -28,13 +28,13 @@ documented gap), **Not implemented** (no code, no pretend UI), **Not tested**
 | Environment variables | Implemented | AES-GCM storage, masked listing, injected at start | No per-deployment override |
 | Edge routing on `*.localhost` | Implemented | `http://go-api.localhost:8080` served 200 | No TLS, no custom domains, no DNS automation |
 | Build/runtime/platform logs | Implemented | Persisted, searchable, downloadable, SSE | No log export to external sink |
-| Request metrics | Implemented | 3,275 requests, status/latency aggregates | Per-process, in-memory aggregation flushed to DB |
+| Request metrics | Implemented | 3,341 requests across 48 one-minute buckets, status/latency aggregates | Per-process, in-memory aggregation flushed to DB |
 | Container metrics | Implemented | CPU/memory/network/PID samples every 10 s | Interval average, not a peak sample |
 | Deployment state machine | Implemented | Table-driven, invalid transitions rejected, events persisted | Two extensions: `SUPERSEDED`, `STOPPED` |
 | Job leases and recovery | Implemented | Lease expiry recovery, stalled reaper | Idle worker liveness not shown |
 | Idempotency | Implemented | `(project, idempotency_key)` unique; integration test | — |
 | Single-RUNNING invariant | Implemented | Partial unique index + promotion test | — |
-| Reconciliation / drift | Implemented | Repairs routes, retires terminal containers, reports orphans | Orphans are not auto-deleted |
+| Reconciliation / drift | Implemented | Repairs routes, retires terminal containers, reports orphans; audited live to 0 open reports across 8 kinds | Orphans are reported, not auto-deleted; `deployment_stalled` reaper exercised historically, not re-triggered in the audit |
 | Audit and security events | Implemented | Login, CSRF, rate limit, mutations, health degradation | No SIEM export |
 
 ## Explicitly not implemented
@@ -65,6 +65,7 @@ documented gap), **Not implemented** (no code, no pretend UI), **Not tested**
 | Demo scenarios A–F | `./scripts/demo.sh` | All assertions pass; see [docs/demo-output.txt](docs/demo-output.txt) |
 | Security probes | `docs/security-probes.txt` | Headers, CSRF, 401s, h2 refusal, smuggling, prototype, timing |
 | Contrast audit | Dashboard token computation | All pairs ≥ AA after two token fixes |
+| End-to-end audit | [docs/AUDIT.md](docs/AUDIT.md) | Lifecycle, failure recovery, reconciliation, security probes; defects fixed and re-verified |
 
 ## Known defects and limitations
 

@@ -61,6 +61,11 @@ func (w *Worker) processBuild(ctx context.Context, job *store.Job) {
 		BuildConfig:  dep.BuildConfig,
 		ImageTag:     imageTag(project.Slug, dep.ID),
 		Logf:         logs.Write,
+		OnCommit: func(sha, msg, author string) {
+			if err := w.st.SetDeploymentCommit(context.WithoutCancel(jobCtx), dep.ID, sha, msg, author); err != nil {
+				w.log.Warn("persist checked-out commit", "deployment_id", dep.ID, "error", err)
+			}
+		},
 		OnBuildStart: func() error {
 			return w.st.Transition(jobCtx, dep.ID, state.Cloning, state.Building, "image build started")
 		},

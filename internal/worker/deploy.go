@@ -190,6 +190,12 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 	for _, oldID := range superseded {
 		w.retireDeployment(context.WithoutCancel(ctx), oldID, "superseded after traffic switch")
 	}
+	// A successful promotion is a new observed state for this project; any
+	// container-level report left by an earlier failed, stopped or superseded
+	// attempt is now stale, including reports whose container row is already
+	// gone (so there is no name left in the database to match).
+	_ = w.st.ResolveProjectDrifts(ctx, project.ID,
+		[]string{"container_missing", "container_exited", "container_retired", "healthcheck_failing"})
 	_ = w.st.ResolveDrift(ctx, "route_unavailable", project.Subdomain)
 	w.st.Audit(ctx, dep.OrgID, "", "deployment.running", "deployment", dep.ID,
 		map[string]any{"project": project.Slug, "number": dep.Number, "image": dep.ImageDigest}, "")

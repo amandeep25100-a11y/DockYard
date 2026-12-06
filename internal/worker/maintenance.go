@@ -97,6 +97,7 @@ func (w *Worker) reapStalled(ctx context.Context) {
 		w.log.Warn("failed stalled deployment", "deployment_id", d.ID, "state", d.State)
 		_ = w.st.InsertDrift(ctx, "deployment_stalled", d.ID, map[string]any{"state": d.State})
 		w.retireDeployment(context.WithoutCancel(ctx), d.ID, "stalled deployment retired")
+		_ = w.st.ResolveDrift(ctx, "deployment_stalled", d.ID)
 	}
 }
 

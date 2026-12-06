@@ -223,9 +223,11 @@ func (w *Worker) reconcile(ctx context.Context) {
 		return
 	}
 	seen := map[string]bool{}
+	seenNames := make([]string, 0, len(dockerContainers))
 	for _, dc := range dockerContainers {
 		name := strings.TrimPrefix(firstOr(dc.Names, ""), "/")
 		seen[name] = true
+		seenNames = append(seenNames, name)
 		found := false
 		for _, c := range dbContainers {
 			if c.Name == name {
@@ -238,6 +240,7 @@ func (w *Worker) reconcile(ctx context.Context) {
 				map[string]any{"docker_id": dc.ID, "docker_state": dc.State, "image": dc.Image})
 		}
 	}
+	_ = w.st.ResolveDriftsNotIn(ctx, "container_orphan", seenNames)
 	for _, c := range dbContainers {
 		if c.DockerID != "" {
 			switch state.State(c.DeploymentState) {
@@ -256,6 +259,12 @@ func (w *Worker) reconcile(ctx context.Context) {
 				_ = w.st.InsertDrift(ctx, "container_retired", c.Name, map[string]any{
 					"deployment_id": c.DeploymentID, "deployment_state": c.DeploymentState,
 				})
+				// Retirement is a completed repair, not an unresolved difference.
+				// Keep the record for history but close it so the Infrastructure
+				// page only lists conditions that still need attention.
+				_ = w.st.ResolveDrift(ctx, "container_retired", c.Name)
+				_ = w.st.ResolveDrift(ctx, "container_exited", c.Name)
+				_ = w.st.ResolveDrift(ctx, "container_missing", c.Name)
 				w.log.Info("retired container of finished deployment", "container", c.Name, "state", c.DeploymentState)
 				continue
 			}
@@ -290,6 +299,10 @@ func (w *Worker) reconcile(ctx context.Context) {
 					"previous_deployment": r.DeploymentID, "repaired_to": target.ID,
 					"previous_state": r.DeploymentState,
 				})
+				// The repair succeeded, so the report is closed immediately; it is
+				// retained as an audit trail but is no longer an open difference.
+				_ = w.st.ResolveDrift(ctx, "route_stale", r.Hostname)
+				_ = w.st.ResolveDrift(ctx, "route_unavailable", r.Hostname)
 				w.log.Info("reconcile repaired route", "hostname", r.Hostname, "deployment_id", target.ID)
 			}
 			continue

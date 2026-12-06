@@ -3,6 +3,42 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — 2026-12-06
+
+End-to-end implementation and data-integrity audit; see [docs/AUDIT.md](docs/AUDIT.md)
+for the measured evidence and remaining limitations.
+
+### Added
+
+- Infrastructure shows the container's real Docker restart count and exit code.
+- Audit report with per-metric provenance, lifecycle trace, failure matrix,
+  reconciliation mechanics, security/compliance status and remediation plan.
+
+### Fixed
+
+- **Drift lifecycle:** repaired `container_retired`, `route_stale`,
+  `route_unavailable`, `container_exited`, `container_missing` and
+  `container_orphan` reports were left open. They are now resolved when the
+  observed condition disappears, on retirement, on successful promotion and on
+  project deletion. Migrations `0004`/`0005` close the historical rows without
+  deleting audit history.
+- **Cancelled queue entries:** cancelling a queued deployment now closes its
+  `build_jobs` row, so queue depth returns to zero instead of counting a job that
+  can never run.
+- **Failed-build provenance:** the checked-out commit SHA is persisted before the
+  build starts, so failed and interrupted builds retain their SHA.
+- **Rate-limit event flooding:** security events are coalesced to one per key and
+  path per 60 seconds; a burst no longer writes thousands of identical rows.
+- **SPA fallback:** unknown `POST` paths return 404 instead of 200 with the
+  dashboard HTML (`POST /graphql` previously looked like a valid endpoint).
+- **Integration-test debris:** the suite removes its `itest-%` drift rows.
+
+### Changed
+
+- Security assessment item 9 records the reproducible CL/TE result (401 at the
+  API, no second request) rather than the older 400 claim; item 11 now cites the
+  dynamic spoofed-header test.
+
 ## [0.1.0] — 2026-12-06
 
 First working vertical slice: build, deploy, route, observe, roll back.

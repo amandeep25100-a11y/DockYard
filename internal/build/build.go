@@ -41,6 +41,10 @@ type Request struct {
 	// worker uses it to move the deployment CLONING → BUILDING, so the state
 	// always reflects what is actually happening.
 	OnBuildStart func() error
+	// OnCommit reports the commit that was actually checked out, before the
+	// build starts. A failed build must still record which code it tried to
+	// build, otherwise its history cannot be audited.
+	OnCommit func(sha, message, author string)
 }
 
 type Result struct {
@@ -313,6 +317,9 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 		short = short[:12]
 	}
 	logf("system", "checked out "+short+" by "+author)
+	if req.OnCommit != nil {
+		req.OnCommit(sha, msg, author)
+	}
 
 	plan, err := Detect(repoDir, req.BuildConfig)
 	if err != nil {

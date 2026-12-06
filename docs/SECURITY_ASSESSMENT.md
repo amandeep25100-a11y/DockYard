@@ -99,7 +99,9 @@ a PASS).
 Dockyard exposes REST only.
 
 **Verification.** No GraphQL dependency, handler or schema exists (`grep -ri
-graphql` returns nothing).
+graphql` returns nothing). The SPA fallback serves the dashboard for unknown
+`GET` paths only; `POST /graphql` was probed and returns **404**, so it cannot be
+mistaken for a live endpoint.
 
 **Result.** **Status: NOT APPLICABLE.**
 
@@ -159,7 +161,10 @@ still present both a body length and a transfer encoding at the edge.
 **Verification.** A raw socket sent `Content-Length: 4` together with
 `Transfer-Encoding: chunked`:
 
-- `POST :8090/api/auth/login` → `HTTP/1.1 400 Bad Request`.
+- `POST :8090/api/auth/login` → `HTTP/1.1 401 Unauthorized` — the API accepted a
+  single body (Go prefers `Transfer-Encoding` and drops the conflicting length)
+  and rejected the dummy credentials. No smuggled prefix was parsed as a second
+  request.
 - `POST :8080` (edge) → `HTTP/1.1 200 OK` from the application, because Go's
   server consumed the chunked body and the reverse proxy emitted a **new,
   unambiguous** request; no second request was queued or executed.
@@ -197,12 +202,13 @@ client values with the observed peer, host and scheme. No trusted-proxy list is
 configurable, so there is no path that trusts an arbitrary header.
 
 **Verification.** Code review of `internal/api/server.go` (`clientIP`) and
-`internal/proxy/proxy.go` (Rewrite). No dynamic spoof test was run; exhausting the
-per-IP limiter to prove bucket identity would have disrupted the demo instance and
-is not claimed.
+`internal/proxy/proxy.go` (Rewrite). Dynamically, 260 login attempts were sent
+with a unique forged `X-Forwarded-For` on each: 240 returned 200 and 20 returned
+429, i.e. the limiter kept counting the real peer address rather than the forged
+header, and exactly one coalesced `rate_limit_exceeded` event was recorded.
 
-**Result.** **Status: PASS** (review-based). A deployment behind a trusted proxy
-would need an explicit, configured trust list; Dockyard has none by design.
+**Result.** **Status: PASS**. A deployment behind a trusted proxy would need an
+explicit, configured trust list; Dockyard has none by design.
 
 ## 12. Views bypassing Row-Level Security
 
@@ -251,9 +257,12 @@ comparisons use `crypto/subtle.ConstantTimeCompare`; session lookup is by SHA-25
 hash with a unique index (no prefix comparison). Password change re-authenticates
 and rate-limits.
 
-**Verification.** 20 logins with an unknown email averaged **20.8 ms**; 20 logins
-with the real email and a wrong password averaged **20.2 ms** (probe output). This
-is a measured sample, not proof of statistical indistinguishability under all load.
+**Verification.** Eight interleaved logins per case: a known email with a wrong
+password averaged **71.1 ms** (median 66.9 ms); an unknown email averaged
+**69.4 ms** (median 55.1 ms). Responses were byte-identical apart from the CSRF
+token, and the unknown path performs the same dummy Argon2id verification. The
+spread is noisy; this is a measured sample, not proof of statistical
+indistinguishability under all load.
 
 **Result.** **Status: PASS** with the stated measurement caveat.
 

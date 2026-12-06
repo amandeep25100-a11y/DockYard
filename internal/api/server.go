@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dockyard/dockyard/internal/auth"
@@ -39,6 +40,11 @@ type Server struct {
 	limiter      *ratelimit.Limiter
 	loginLimiter *ratelimit.Limiter
 	started      time.Time
+
+	// Rate-limit rejections are coalesced: a flood must not turn into one
+	// database row per rejected request.
+	rlMu    sync.Mutex
+	rlNoted map[string]time.Time
 }
 
 func New(cfg *config.Config, st *store.Store, dk *docker.Client, log *slog.Logger) *Server {
@@ -47,6 +53,7 @@ func New(cfg *config.Config, st *store.Store, dk *docker.Client, log *slog.Logge
 		GH:      github.New(cfg.GitHubClientID, cfg.GitHubClientSecret, cfg.GitHubBaseURL, cfg.GitHubOAuthBaseURL),
 		mux:     http.NewServeMux(),
 		started: time.Now(),
+		rlNoted: map[string]time.Time{},
 		limiter: ratelimit.New(cfg.RateLimitPerMinute, time.Minute),
 		// Login attempts are limited much more aggressively than normal API
 		// traffic: 10 attempts / 5 minutes per IP+email pair.
@@ -128,6 +135,13 @@ func (s *Server) staticHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			notFound(w, "route_not_found", "no such API route")
+			return
+		}
+		// The SPA fallback exists for client-side routes a browser navigates to
+		// with GET. A POST to an unimplemented path (for example /graphql) must
+		// not answer 200 with HTML, which would look like a supported endpoint.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			notFound(w, "route_not_found", "no such route")
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/")
@@ -230,13 +244,36 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 		key := clientIP(r)
 		if !s.limiter.Allow(key) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(s.limiter.RetryAfter(key).Seconds())+1))
-			s.St.SecurityEvent(r.Context(), "rate_limit_exceeded", "warning", "", "", key,
-				map[string]any{"path": r.URL.Path})
+			if s.noteRateLimit(key + "|" + r.URL.Path) {
+				s.St.SecurityEvent(r.Context(), "rate_limit_exceeded", "warning", "", "", key,
+					map[string]any{"path": r.URL.Path, "coalesced_window": "60s"})
+			}
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests; slow down")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// noteRateLimit reports whether this rejection should be persisted. The first
+// rejection of a key/path within a minute is recorded; the rest are counted by
+// the limiter but do not amplify into unbounded database writes.
+func (s *Server) noteRateLimit(key string) bool {
+	now := time.Now()
+	s.rlMu.Lock()
+	defer s.rlMu.Unlock()
+	if last, ok := s.rlNoted[key]; ok && now.Sub(last) < time.Minute {
+		return false
+	}
+	if len(s.rlNoted) > 1024 {
+		for k, t := range s.rlNoted {
+			if now.Sub(t) > 10*time.Minute {
+				delete(s.rlNoted, k)
+			}
+		}
+	}
+	s.rlNoted[key] = now
+	return true
 }
 
 func (s *Server) requestLogger(next http.Handler) http.Handler {

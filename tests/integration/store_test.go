@@ -33,6 +33,10 @@ func openStore(t *testing.T) *store.Store {
 		t.Fatalf("migrate: %v", err)
 	}
 	t.Cleanup(func() {
+		// Drift reports are not foreign-keyed to projects, so a hard test cleanup
+		// must remove the reports for test hostnames explicitly; otherwise they
+		// outlive the test rows and pollute the operator's Infrastructure page.
+		_, _ = st.Pool().Exec(ctx, `DELETE FROM drift_reports WHERE detail->>'resource' LIKE 'itest-%'`)
 		_, _ = st.Pool().Exec(ctx, `DELETE FROM deployments WHERE project_id IN (SELECT id FROM projects WHERE slug LIKE 'itest-%')`)
 		_, _ = st.Pool().Exec(ctx, `DELETE FROM projects WHERE slug LIKE 'itest-%'`)
 		_, _ = st.Pool().Exec(ctx, `DELETE FROM organizations WHERE slug LIKE 'itest%'`)

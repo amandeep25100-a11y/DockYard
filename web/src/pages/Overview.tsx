@@ -23,7 +23,7 @@ export function OverviewPage() {
         <Metric
           label="Running deployments"
           value={data ? number(data.running_deployments) : "…"}
-          note={data ? `${data.live_containers} live containers` : undefined}
+          note={data ? `${data.live_containers} containers recorded` : undefined}
         />
         <Metric
           label="Requests · last hour"
@@ -65,7 +65,7 @@ export function OverviewPage() {
                   <th scope="col">Health</th>
                   <th scope="col">CPU</th>
                   <th scope="col">Memory</th>
-                  <th scope="col">Uptime</th>
+                  <th scope="col">Container age</th>
                   <th scope="col">Port</th>
                 </tr>
               </thead>

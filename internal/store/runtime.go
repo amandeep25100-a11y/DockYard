@@ -36,11 +36,11 @@ func (s *Store) LiveContainerForDeployment(ctx context.Context, deploymentID str
 	var c ContainerRecord
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, deployment_id::text, docker_id, name, host_port, internal_port, state, health,
-		       exit_code, stop_reason, created_at, updated_at, removed_at
+		       exit_code, restart_count, stop_reason, created_at, updated_at, removed_at
 		FROM containers WHERE deployment_id=$1::uuid AND removed_at IS NULL
 		ORDER BY created_at DESC LIMIT 1`, deploymentID).
 		Scan(&c.ID, &c.DeploymentID, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort, &c.State, &c.Health,
-			&c.ExitCode, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt)
+			&c.ExitCode, &c.RestartCount, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -50,7 +50,7 @@ func (s *Store) LiveContainerForDeployment(ctx context.Context, deploymentID str
 func (s *Store) ContainersForDeployment(ctx context.Context, deploymentID string) ([]ContainerRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, deployment_id::text, docker_id, name, host_port, internal_port, state, health,
-		       exit_code, stop_reason, created_at, updated_at, removed_at
+		       exit_code, restart_count, stop_reason, created_at, updated_at, removed_at
 		FROM containers WHERE deployment_id=$1::uuid ORDER BY created_at`, deploymentID)
 	if err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func (s *Store) ContainersForDeployment(ctx context.Context, deploymentID string
 	for rows.Next() {
 		var c ContainerRecord
 		if err := rows.Scan(&c.ID, &c.DeploymentID, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort,
-			&c.State, &c.Health, &c.ExitCode, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt); err != nil {
+			&c.State, &c.Health, &c.ExitCode, &c.RestartCount, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -82,7 +82,7 @@ type ContainerView struct {
 func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerView, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id::text, c.deployment_id::text, c.docker_id, c.name, c.host_port, c.internal_port,
-		       c.state, c.health, c.exit_code, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
+		       c.state, c.health, c.exit_code, c.restart_count, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
 		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest
 		FROM containers c
 		JOIN deployments d ON d.id=c.deployment_id
@@ -97,7 +97,7 @@ func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerVi
 	for rows.Next() {
 		var v ContainerView
 		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
-			&v.State, &v.Health, &v.ExitCode, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
+			&v.State, &v.Health, &v.ExitCode, &v.RestartCount, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
 			&v.ProjectID, &v.ProjectName, &v.ProjectSlug, &v.DeploymentNumber, &v.DeploymentState,
 			&v.CommitSHA, &v.ImageDigest); err != nil {
 			return nil, err
@@ -112,7 +112,7 @@ func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerVi
 func (s *Store) AllLiveContainers(ctx context.Context) ([]ContainerView, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id::text, c.deployment_id::text, c.docker_id, c.name, c.host_port, c.internal_port,
-		       c.state, c.health, c.exit_code, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
+		       c.state, c.health, c.exit_code, c.restart_count, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
 		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest
 		FROM containers c
 		JOIN deployments d ON d.id=c.deployment_id
@@ -126,7 +126,7 @@ func (s *Store) AllLiveContainers(ctx context.Context) ([]ContainerView, error) 
 	for rows.Next() {
 		var v ContainerView
 		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
-			&v.State, &v.Health, &v.ExitCode, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
+			&v.State, &v.Health, &v.ExitCode, &v.RestartCount, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
 			&v.ProjectID, &v.ProjectName, &v.ProjectSlug, &v.DeploymentNumber, &v.DeploymentState,
 			&v.CommitSHA, &v.ImageDigest); err != nil {
 			return nil, err

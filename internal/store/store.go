@@ -235,6 +235,7 @@ type ContainerRecord struct {
 	State        string     `json:"state"`
 	Health       string     `json:"health"`
 	ExitCode     *int       `json:"exit_code,omitempty"`
+	RestartCount int        `json:"restart_count"`
 	StopReason   string     `json:"stop_reason"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`

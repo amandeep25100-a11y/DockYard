@@ -17,7 +17,7 @@ export function SecurityPage() {
       />
       <Note tone="info">
         The full security assessment — 20 items with threat, verification method, result and status — is
-        maintained in <span className="mono">docs/SECURITY.md</span> alongside the test suite. This page shows the
+        maintained in <span className="mono">SECURITY.md</span> and <span className="mono">docs/SECURITY_ASSESSMENT.md</span> alongside the test suite. This page shows the
         runtime signal, not a compliance claim.
       </Note>
       <div className="tabs" role="tablist" aria-label="Security sections">

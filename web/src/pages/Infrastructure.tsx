@@ -29,7 +29,7 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
         <>
           <div className="kpis">
             <div className="kpi"><span className="kpi-label">Docker API</span><span className="kpi-value mono">{d.docker.api_version || <Unavailable>unreachable</Unavailable>}</span><span className="kpi-note mono">{d.docker.host}</span></div>
-            <div className="kpi"><span className="kpi-label">Live containers</span><span className="kpi-value mono">{d.containers.length}</span><span className="kpi-note">labelled dockyard.managed=true</span></div>
+            <div className="kpi"><span className="kpi-label">Tracked containers</span><span className="kpi-value mono">{d.containers.length}</span><span className="kpi-note">labelled dockyard.managed=true · reconciled every 20s</span></div>
             <div className="kpi"><span className="kpi-label">Queue depth</span><span className="kpi-value mono">{d.queue_depth}</span><span className="kpi-note">queued build jobs</span></div>
             <div className="kpi"><span className="kpi-label">Host disk</span><span className="kpi-value mono">{d.disk.available ? `${d.disk.used_percent?.toFixed(1)}%` : "Unavailable"}</span><span className="kpi-note">{d.disk.available ? `${bytes(d.disk.free_bytes)} free of ${bytes(d.disk.total_bytes)}` : undefined}</span></div>
           </div>
@@ -62,12 +62,17 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
                         <tr key={c.id}>
                           <td className="mono">{c.name}</td>
                           <td>{c.project_name} <span className="muted">#{c.deployment_number}</span></td>
-                          <td className="mono">{c.state}</td>
+                          <td className="mono">
+                            {c.state}
+                            {c.exit_code !== null && c.exit_code !== undefined && c.state !== "running"
+                              ? <span className="cell-sub">exit {c.exit_code}</span>
+                              : null}
+                          </td>
                           <td><span className={`health health-${c.health}`}>{c.health}</span></td>
                           <td className="mono">{m ? pct(m.cpu_percent) : <Unavailable>none</Unavailable>}</td>
                           <td className="mono">{m && m.mem_bytes !== null ? bytes(m.mem_bytes) : <Unavailable>none</Unavailable>}</td>
                           <td className="mono">{m?.pids ?? <Unavailable>none</Unavailable>}</td>
-                          <td className="mono">{c.exit_code !== null && c.exit_code !== undefined ? `exit ${c.exit_code}` : "0"}</td>
+                          <td className="mono">{c.restart_count}</td>
                           <td className="mono">{c.host_port} → {c.internal_port}</td>
                           <td title={c.created_at}>{timeAgo(c.created_at)}</td>
                         </tr>
