@@ -21,6 +21,19 @@ func (s *Store) InsertContainer(ctx context.Context, deploymentID, dockerID, nam
 	return c, err
 }
 
+// InsertServiceContainer records a container that belongs to a service of a
+// multi-service deployment.
+func (s *Store) InsertServiceContainer(ctx context.Context, deploymentID, serviceName, dockerID, name string, hostPort, internalPort int) (ContainerRecord, error) {
+	var c ContainerRecord
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO containers (deployment_id, service_name, docker_id, name, host_port, internal_port, state)
+		VALUES ($1::uuid,$2,$3,$4,$5,$6,'created')
+		RETURNING id::text, deployment_id::text, service_name, docker_id, name, host_port, internal_port, state, health, created_at, updated_at`,
+		deploymentID, serviceName, dockerID, name, hostPort, internalPort).
+		Scan(&c.ID, &c.DeploymentID, &c.ServiceName, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort, &c.State, &c.Health, &c.CreatedAt, &c.UpdatedAt)
+	return c, err
+}
+
 // ContainerNameTaken reports whether a container name is already recorded. The
 // containers table keeps the history of every attempt, so a recreated project
 // with the same slug and deployment numbers would otherwise collide with a name
@@ -45,11 +58,11 @@ func (s *Store) MarkContainerRemoved(ctx context.Context, id, reason string) err
 func (s *Store) LiveContainerForDeployment(ctx context.Context, deploymentID string) (ContainerRecord, error) {
 	var c ContainerRecord
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, deployment_id::text, docker_id, name, host_port, internal_port, state, health,
+		SELECT id::text, deployment_id::text, service_name, docker_id, name, host_port, internal_port, state, health,
 		       exit_code, restart_count, stop_reason, created_at, updated_at, removed_at
 		FROM containers WHERE deployment_id=$1::uuid AND removed_at IS NULL
 		ORDER BY created_at DESC LIMIT 1`, deploymentID).
-		Scan(&c.ID, &c.DeploymentID, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort, &c.State, &c.Health,
+		Scan(&c.ID, &c.DeploymentID, &c.ServiceName, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort, &c.State, &c.Health,
 			&c.ExitCode, &c.RestartCount, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -59,7 +72,7 @@ func (s *Store) LiveContainerForDeployment(ctx context.Context, deploymentID str
 
 func (s *Store) ContainersForDeployment(ctx context.Context, deploymentID string) ([]ContainerRecord, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, deployment_id::text, docker_id, name, host_port, internal_port, state, health,
+		SELECT id::text, deployment_id::text, service_name, docker_id, name, host_port, internal_port, state, health,
 		       exit_code, restart_count, stop_reason, created_at, updated_at, removed_at
 		FROM containers WHERE deployment_id=$1::uuid ORDER BY created_at`, deploymentID)
 	if err != nil {
@@ -69,7 +82,7 @@ func (s *Store) ContainersForDeployment(ctx context.Context, deploymentID string
 	out := []ContainerRecord{}
 	for rows.Next() {
 		var c ContainerRecord
-		if err := rows.Scan(&c.ID, &c.DeploymentID, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort,
+		if err := rows.Scan(&c.ID, &c.DeploymentID, &c.ServiceName, &c.DockerID, &c.Name, &c.HostPort, &c.InternalPort,
 			&c.State, &c.Health, &c.ExitCode, &c.RestartCount, &c.StopReason, &c.CreatedAt, &c.UpdatedAt, &c.RemovedAt); err != nil {
 			return nil, err
 		}
@@ -303,6 +316,7 @@ func (s *Store) RouteTargets(ctx context.Context) (map[string]RouteTarget, error
 		LEFT JOIN LATERAL (
 			SELECT host_port, health, state FROM containers
 			WHERE deployment_id=d.id AND removed_at IS NULL
+			  AND (r.service_name='' OR c.service_name=r.service_name)
 			ORDER BY created_at DESC LIMIT 1
 		) c ON true
 		WHERE p.deleted_at IS NULL`)

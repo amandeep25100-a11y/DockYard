@@ -347,7 +347,7 @@ func (w *Worker) deployOnce(ctx context.Context, deploymentID string, attempt in
 	// Atomic promotion: supersede the old RUNNING deployment, mark this one
 	// RUNNING and repoint the route in one transaction. The unique index makes a
 	// second RUNNING deployment impossible even if two workers race.
-	superseded, err := w.st.PromoteDeployment(ctx, dep.ID, project.ID, project.Subdomain, dep.Number)
+	superseded, err := w.st.PromoteDeployment(ctx, dep.ID, project.ID, project.Subdomain, "", dep.Number)
 	if errors.Is(err, store.ErrSuperseded) {
 		w.retireDeployment(context.WithoutCancel(ctx), dep.ID, "a newer deployment already serves traffic")
 		return nil

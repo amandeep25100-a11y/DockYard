@@ -161,6 +161,10 @@ type Project struct {
 }
 
 type BuildConfig struct {
+	// Image is a prebuilt image (postgres, redis, …) used by a service instead
+	// of a build definition. It is never guessed: it comes from the operator or
+	// from a validated Compose file.
+	Image      string `json:"image,omitempty"`
 	Language   string `json:"language,omitempty"`
 	Dockerfile string `json:"dockerfile,omitempty"`
 	InstallCmd string `json:"install_cmd,omitempty"`
@@ -201,14 +205,18 @@ type Deployment struct {
 	StartedAt        *time.Time  `json:"started_at,omitempty"`
 	FinishedAt       *time.Time  `json:"finished_at,omitempty"`
 	FailureReason    string      `json:"failure_reason"`
-	RollbackOf       *string     `json:"rollback_of,omitempty"`
-	CreatedAt        time.Time   `json:"created_at"`
-	UpdatedAt        time.Time   `json:"updated_at"`
-	ProjectName      string      `json:"project_name,omitempty"`
-	ProjectSlug      string      `json:"project_slug,omitempty"`
-	Subdomain        string      `json:"subdomain,omitempty"`
-	BuildDurationMS  *int64      `json:"build_duration_ms,omitempty"`
-	DeployDurationMS *int64      `json:"deploy_duration_ms,omitempty"`
+	// Kind is "single" for the classic one-container deployment and
+	// "application" when the deployment is made of several services.
+	Kind             string    `json:"kind"`
+	NetworkName      string    `json:"network_name,omitempty"`
+	RollbackOf       *string   `json:"rollback_of,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	ProjectName      string    `json:"project_name,omitempty"`
+	ProjectSlug      string    `json:"project_slug,omitempty"`
+	Subdomain        string    `json:"subdomain,omitempty"`
+	BuildDurationMS  *int64    `json:"build_duration_ms,omitempty"`
+	DeployDurationMS *int64    `json:"deploy_duration_ms,omitempty"`
 }
 
 type DeploymentInfo struct {
@@ -233,6 +241,7 @@ type Event struct {
 type ContainerRecord struct {
 	ID           string     `json:"id"`
 	DeploymentID string     `json:"deployment_id"`
+	ServiceName  string     `json:"service_name,omitempty"`
 	DockerID     string     `json:"docker_id"`
 	Name         string     `json:"name"`
 	HostPort     int        `json:"host_port"`

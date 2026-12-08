@@ -231,7 +231,7 @@ func TestPromotionRaceLeavesOneRunning(t *testing.T) {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			_, errs[n] = st.PromoteDeployment(ctx, deps[n].ID, p.ID, p.Subdomain, deps[n].Number)
+			_, errs[n] = st.PromoteDeployment(ctx, deps[n].ID, p.ID, p.Subdomain, "", deps[n].Number)
 		}(i)
 	}
 	wg.Wait()

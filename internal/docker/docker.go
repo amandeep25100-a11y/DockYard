@@ -204,14 +204,55 @@ type HostConfig struct {
 	Init           *bool             `json:"Init,omitempty"`
 }
 
+// EndpointSettings attaches a container to a network with its service aliases.
+// The alias is what makes `http://backend:8000` resolve inside the application
+// network, so no custom service-discovery layer is needed.
+type EndpointSettings struct {
+	Aliases []string `json:"Aliases,omitempty"`
+}
+
+type NetworkingConfig struct {
+	EndpointsConfig map[string]*EndpointSettings `json:"EndpointsConfig,omitempty"`
+}
+
 type ContainerSpec struct {
-	Name         string              `json:"-"`
-	Image        string              `json:"Image"`
-	Env          []string            `json:"Env,omitempty"`
-	Labels       map[string]string   `json:"Labels,omitempty"`
-	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
-	HostConfig   HostConfig          `json:"HostConfig"`
-	StopTimeout  int                 `json:"StopTimeout,omitempty"`
+	Name             string              `json:"-"`
+	Hostname         string              `json:"Hostname,omitempty"`
+	Image            string              `json:"Image"`
+	Env              []string            `json:"Env,omitempty"`
+	Labels           map[string]string   `json:"Labels,omitempty"`
+	ExposedPorts     map[string]struct{} `json:"ExposedPorts,omitempty"`
+	HostConfig       HostConfig          `json:"HostConfig"`
+	NetworkingConfig *NetworkingConfig   `json:"NetworkingConfig,omitempty"`
+	StopTimeout      int                 `json:"StopTimeout,omitempty"`
+}
+
+// NetworkInfo is the part of a Docker network Dockyard verifies: which
+// containers are attached and under which aliases.
+type NetworkInfo struct {
+	ID         string            `json:"Id"`
+	Name       string            `json:"Name"`
+	Driver     string            `json:"Driver"`
+	Labels     map[string]string `json:"Labels"`
+	Containers map[string]struct {
+		Name        string `json:"Name"`
+		IPv4Address string `json:"IPv4Address"`
+	} `json:"Containers"`
+}
+
+// AliasesOn returns the network aliases a container is attached with, as the
+// engine reports them in the container's own inspection. This is the evidence
+// that internal DNS will resolve the service name.
+func AliasesOn(insp *Inspection, network string) []string {
+	if insp == nil {
+		return nil
+	}
+	for name, ep := range insp.NetworkSettings.Networks {
+		if name == network {
+			return ep.Aliases
+		}
+	}
+	return nil
 }
 
 type ContainerSummary struct {
@@ -257,7 +298,12 @@ type Inspection struct {
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
 	NetworkSettings struct {
-		Ports map[string][]PortBinding `json:"Ports"`
+		Ports    map[string][]PortBinding `json:"Ports"`
+		Networks map[string]struct {
+			Aliases   []string `json:"Aliases"`
+			IPAddress string   `json:"IPAddress"`
+			NetworkID string   `json:"NetworkID"`
+		} `json:"Networks"`
 	} `json:"NetworkSettings"`
 }
 
@@ -320,6 +366,69 @@ type Stats struct {
 
 func (c *Client) Ping(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/_ping", nil, nil)
+}
+
+// ---- networks ----
+
+// CreateNetwork creates an isolated bridge network. A pre-existing network with
+// the same name is returned instead of failing, which makes deployment retries
+// idempotent.
+func (c *Client) CreateNetwork(ctx context.Context, name string, labels map[string]string) (string, error) {
+	body := map[string]any{"Name": name, "Driver": "bridge", "CheckDuplicate": true}
+	if len(labels) > 0 {
+		body["Labels"] = labels
+	}
+	var out struct {
+		ID string `json:"Id"`
+	}
+	err := c.do(ctx, http.MethodPost, "/networks/create", body, &out)
+	if err != nil {
+		var ae *APIError
+		if errorsAs(err, &ae) && ae.Status == 409 {
+			if info, ierr := c.InspectNetwork(ctx, name); ierr == nil {
+				return info.ID, nil
+			}
+		}
+		return "", err
+	}
+	return out.ID, nil
+}
+
+func (c *Client) InspectNetwork(ctx context.Context, name string) (*NetworkInfo, error) {
+	var out NetworkInfo
+	if err := c.do(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
+	err := c.do(ctx, http.MethodDelete, "/networks/"+url.PathEscape(name), nil, nil)
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// ConnectNetwork attaches an existing container to a network with aliases.
+func (c *Client) ConnectNetwork(ctx context.Context, network, containerID string, aliases []string) error {
+	body := map[string]any{"Container": containerID, "EndpointConfig": map[string]any{"Aliases": aliases}}
+	return c.do(ctx, http.MethodPost, "/networks/"+url.PathEscape(network)+"/connect", body, nil)
+}
+
+// DisconnectNetwork detaches a container. A container that is not attached is
+// not an error: the caller is cleaning up.
+func (c *Client) DisconnectNetwork(ctx context.Context, network, containerID string, force bool) error {
+	body := map[string]any{"Container": containerID, "Force": force}
+	err := c.do(ctx, http.MethodPost, "/networks/"+url.PathEscape(network)+"/disconnect", body, nil)
+	if IsNotFound(err) {
+		return nil
+	}
+	var ae *APIError
+	if err != nil && errorsAs(err, &ae) && ae.Status == 403 {
+		return nil // not attached
+	}
+	return err
 }
 
 func (c *Client) PullImage(ctx context.Context, ref string) error {

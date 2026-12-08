@@ -24,6 +24,15 @@ type CreateDeploymentInput struct {
 	ReuseImageTag    string
 	ReuseImageDigest string
 	BuildConfig      BuildConfig
+	// Kind selects the application lifecycle. Empty keeps the classic
+	// single-container behaviour.
+	Kind string
+	// NetworkName is the isolated Docker network of an application deployment.
+	NetworkName string
+	// Services pins the services of an application deployment. A rollback uses
+	// it to reuse the immutable image digests of the version being restored
+	// instead of rebuilding anything.
+	Services []ServiceDeployment
 }
 
 // CreateDeployment allocates the next deployment number and its build job in a
@@ -63,13 +72,17 @@ func (s *Store) CreateDeployment(ctx context.Context, in CreateDeploymentInput) 
 		}
 		var id string
 		var createdAt time.Time
+		kind := in.Kind
+		if kind == "" {
+			kind = "single"
+		}
 		err := tx.QueryRow(ctx, `
 			INSERT INTO deployments (project_id, org_id, number, state, ref, trigger, triggered_by,
-				build_config, image_tag, image_digest, idempotency_key, rollback_of)
-			VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10,NULLIF($11,''),NULLIF($12,'')::uuid)
+				build_config, image_tag, image_digest, idempotency_key, rollback_of, kind, network_name)
+			VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10,NULLIF($11,''),NULLIF($12,'')::uuid,$13,$14)
 			RETURNING id::text, created_at`,
 			in.Project.ID, in.Project.OrgID, number, string(initial), in.Ref, in.Trigger, in.TriggeredBy,
-			bc, imageTag, imageDigest, in.IdempotencyKey, in.RollbackOf).
+			bc, imageTag, imageDigest, in.IdempotencyKey, in.RollbackOf, kind, in.NetworkName).
 			Scan(&id, &createdAt)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -96,8 +109,28 @@ func (s *Store) CreateDeployment(ctx context.Context, in CreateDeploymentInput) 
 				return err
 			}
 		}
+		// A multi-service deployment snapshots which services it consists of, so
+		// the history of an application version is explicit even if the service
+		// definitions change later.
+		for _, svc := range in.Services {
+			sd := svc
+			sd.DeploymentID = id
+			bcSvc, _ := json.Marshal(sd.BuildConfig)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO service_deployments (deployment_id, service_id, service_name, service_type,
+					image_tag, image_digest, image_size_bytes, state, internal_port, health_path, is_public, build_config)
+				VALUES ($1::uuid, NULLIF($2,'')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				ON CONFLICT (deployment_id, service_name) DO NOTHING`,
+				id, sd.ServiceID, sd.ServiceName, sd.ServiceType, sd.ImageTag, sd.ImageDigest,
+				sd.ImageSizeBytes, defaultStr(sd.State, "pending"), sd.InternalPort, sd.HealthPath,
+				sd.IsPublic, bcSvc); err != nil {
+				return err
+			}
+		}
 		d.ID, d.ProjectID, d.OrgID, d.Number, d.CreatedAt = id, in.Project.ID, in.Project.OrgID, number, createdAt
 		d.BuildConfig = in.BuildConfig
+		d.Kind = kind
+		d.NetworkName = in.NetworkName
 		return nil
 	})
 	if errors.Is(err, errAlreadyExists) {
@@ -158,7 +191,7 @@ var ErrSuperseded = errors.New("superseded by a newer deployment")
 // guard: two concurrent promotions can never both succeed. It returns the ids
 // of deployments that were superseded so the worker can stop their containers
 // only after the switch is durable.
-func (s *Store) PromoteDeployment(ctx context.Context, deploymentID, projectID, hostname string, number int) ([]string, error) {
+func (s *Store) PromoteDeployment(ctx context.Context, deploymentID, projectID, hostname, publicService string, number int) ([]string, error) {
 	var superseded []string
 	stale := false
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
@@ -233,9 +266,11 @@ func (s *Store) PromoteDeployment(ctx context.Context, deploymentID, projectID, 
 			return err
 		}
 		_, err = tx.Exec(ctx, `
-			INSERT INTO routes (project_id, hostname, deployment_id) VALUES ($1::uuid,$2,$3::uuid)
-			ON CONFLICT (hostname) DO UPDATE SET deployment_id=excluded.deployment_id, updated_at=now()`,
-			projectID, hostname, deploymentID)
+			INSERT INTO routes (project_id, hostname, deployment_id, service_name)
+			VALUES ($1::uuid,$2,$3::uuid,$4)
+			ON CONFLICT (hostname) DO UPDATE SET deployment_id=excluded.deployment_id,
+				service_name=excluded.service_name, updated_at=now()`,
+			projectID, hostname, deploymentID, publicService)
 		return err
 	})
 	if err != nil {
@@ -252,7 +287,7 @@ const deploymentColumns = `
 	d.commit_message, d.commit_author, d.trigger, d.triggered_by::text, d.build_config,
 	d.detected_language, d.dockerfile_path, d.image_tag, d.image_digest, d.image_size_bytes,
 	d.build_started_at, d.build_finished_at, d.started_at, d.finished_at, d.failure_reason,
-	d.rollback_of::text, d.created_at, d.updated_at,
+	d.kind, d.network_name, d.rollback_of::text, d.created_at, d.updated_at,
 	COALESCE(p.name,''), COALESCE(p.slug,''), COALESCE(p.subdomain,''),
 	CASE WHEN d.build_finished_at IS NOT NULL AND d.build_started_at IS NOT NULL
 	     THEN EXTRACT(EPOCH FROM (d.build_finished_at - d.build_started_at))*1000 END,
@@ -268,7 +303,7 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 		&d.CommitMessage, &d.CommitAuthor, &d.Trigger, &triggeredBy, &raw,
 		&d.DetectedLanguage, &d.DockerfilePath, &d.ImageTag, &d.ImageDigest, &d.ImageSizeBytes,
 		&d.BuildStartedAt, &d.BuildFinishedAt, &d.StartedAt, &d.FinishedAt, &d.FailureReason,
-		&rollbackOf, &d.CreatedAt, &d.UpdatedAt, &d.ProjectName, &d.ProjectSlug, &d.Subdomain,
+		&d.Kind, &d.NetworkName, &rollbackOf, &d.CreatedAt, &d.UpdatedAt, &d.ProjectName, &d.ProjectSlug, &d.Subdomain,
 		&buildMS, &deployMS)
 	if err != nil {
 		return d, err
