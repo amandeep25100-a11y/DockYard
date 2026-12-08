@@ -118,6 +118,22 @@ func (s *Server) routes() {
 	m.Handle("POST /api/deployments/{id}/remediations/{rid}/reject", s.auth(s.requireCSRF(s.rejectRemediation)))
 	m.Handle("GET /api/intelligence/metrics", s.auth(s.intelligenceMetrics))
 
+	// Multi-service orchestration: services, application deployments,
+	// configuration history and safe Compose import.
+	m.Handle("GET /api/projects/{id}/services", s.auth(s.listServices))
+	m.Handle("POST /api/projects/{id}/services", s.auth(s.requireCSRF(s.createService)))
+	m.Handle("GET /api/projects/{id}/configuration-history", s.auth(s.configurationHistory))
+	m.Handle("POST /api/projects/{id}/configuration-promotions", s.auth(s.requireCSRF(s.promoteConfiguration)))
+	m.Handle("POST /api/projects/{id}/compose/validate", s.auth(s.requireCSRF(s.validateCompose)))
+	m.Handle("POST /api/projects/{id}/compose/import", s.auth(s.requireCSRF(s.importCompose)))
+	m.Handle("GET /api/services/{id}", s.auth(s.getService))
+	m.Handle("PATCH /api/services/{id}", s.auth(s.requireCSRF(s.patchService)))
+	m.Handle("DELETE /api/services/{id}", s.auth(s.requireCSRF(s.deleteService)))
+	m.Handle("GET /api/services/{id}/logs", s.auth(s.serviceLogs))
+	m.Handle("GET /api/services/{id}/metrics", s.auth(s.serviceMetrics))
+	m.Handle("GET /api/services/{id}/deployments", s.auth(s.serviceDeploymentHistory))
+	m.Handle("GET /api/deployments/{id}/services", s.auth(s.applicationDeploymentServices))
+
 	m.Handle("GET /api/github/repos", s.auth(s.githubRepos))
 	m.Handle("GET /api/github/repos/{owner}/{repo}/branches", s.auth(s.githubBranches))
 

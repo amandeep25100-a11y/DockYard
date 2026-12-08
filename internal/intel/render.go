@@ -108,13 +108,17 @@ func RenderSingle(svc Service, port int) string {
 		fmt.Fprintf(&b, "ENV PORT=%d\nEXPOSE %d\n", port, port)
 		fmt.Fprintf(&b, "CMD [%q]\n", svc.StartCmd)
 	case "static":
+		// The nginx image already listens on 80. The port is not rewritten: a
+		// generated configuration that disagrees with the image's real listener
+		// makes every health probe fail, and static assets do not need a second
+		// listening port to be isolated.
 		fmt.Fprintf(&b, "FROM nginx:1.27-alpine\n")
 		if dir != "" {
 			fmt.Fprintf(&b, "COPY %s/ /usr/share/nginx/html/\n", dir)
 		} else {
 			fmt.Fprintf(&b, "COPY . /usr/share/nginx/html/\n")
 		}
-		fmt.Fprintf(&b, "EXPOSE 8080\nRUN sed -i 's/listen\\s*80;/listen 8080;/' /etc/nginx/conf.d/default.conf\n")
+		fmt.Fprintf(&b, "EXPOSE 80\n")
 	default:
 		b.WriteString("FROM scratch\n")
 	}
@@ -279,7 +283,9 @@ func (r *Report) Plan(root string, cfg store.BuildConfig) (BuildRequest, error) 
 		svc.InstallCmd = firstNonEmpty(cfg.InstallCmd, svc.InstallCmd)
 		svc.BuildCmd = firstNonEmpty(cfg.BuildCmd, svc.BuildCmd)
 		svc.StartCmd = firstNonEmpty(cfg.StartCmd, svc.StartCmd)
-		if svc.Server && svc.StartCmd == "" {
+		// A static site is served by the generated nginx image, whose default
+		// command is the server: it needs no start command from the user.
+		if svc.Server && svc.StartCmd == "" && svc.Kind != "static" {
 			return BuildRequest{}, &ErrAmbiguous{Reason: fmt.Sprintf(
 				"a %s service was detected in %s/ but no start command could be determined; set build_config.start_cmd",
 				svc.Language, orDot(svc.Path))}

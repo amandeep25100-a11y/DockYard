@@ -125,6 +125,26 @@ func (w *Worker) processBuild(ctx context.Context, job *store.Job) {
 		run.attempts, run.ruleAttempts = attempts, perRule
 	}
 
+	// A project with service definitions, or a repository that declares several
+	// services, is deployed as one application. A single-service project returns
+	// nil here and continues on the classic path, unchanged.
+	plan, appErr := w.maybeApplication(jobCtx, run, logf)
+	if appErr != nil {
+		reason := appErr.Error()
+		finished := w.finishBuildFailure(context.WithoutCancel(ctx), dep.ID, reason)
+		if finished {
+			_ = w.st.FinishJob(context.WithoutCancel(ctx), job.ID, "failed", reason)
+		} else {
+			_ = w.st.FinishJob(context.WithoutCancel(ctx), job.ID, "cancelled", reason)
+		}
+		w.log.Warn("application build failed", "deployment_id", dep.ID, "error", reason)
+		return
+	}
+	if plan != nil {
+		w.finishApplicationBuild(jobCtx, job, dep, plan, logf)
+		return
+	}
+
 	res, buildErr := w.buildWithRemediation(jobCtx, run, logf)
 	if buildErr != nil {
 		reason := buildErr.Error()

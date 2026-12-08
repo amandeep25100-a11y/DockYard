@@ -1052,7 +1052,7 @@ func detectStatic(root, dir string) *Service {
 	return &Service{
 		Name: path.Base(orDot(dir)), Path: dir, Language: "static", Kind: "static",
 		Manifest: path.Join(dir, "index.html"), Frameworks: []string{"Static site"},
-		Port: 8080, HealthPath: "/", Routes: []string{"/"}, Server: true,
+		Port: 80, HealthPath: "/", Routes: []string{"/"}, Server: true,
 		Evidence: []string{path.Join(dir, "index.html") + " is a static entry point"},
 	}
 }

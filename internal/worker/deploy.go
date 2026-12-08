@@ -45,6 +45,16 @@ func (e *healthFailure) Error() string {
 // failure is diagnosed and a bounded, permitted repair may be applied to a new
 // candidate — the previous healthy deployment is still serving throughout.
 func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
+	// An application deployment is one coordinated start of several containers,
+	// not a single container with a repair loop. It has its own pipeline, which
+	// verifies every service before it touches traffic.
+	if dep, err := w.st.DeploymentByIDInternal(ctx, deploymentID); err == nil && dep.Kind == "application" {
+		err := w.deployApplication(ctx, deploymentID)
+		if err == nil {
+			_ = w.st.SettleRemediations(ctx, deploymentID, "verified", "")
+		}
+		return err
+	}
 	for attempt := 0; attempt <= remediate.MaxAttempts; attempt++ {
 		err := w.deployOnce(ctx, deploymentID, attempt)
 		if err == nil {

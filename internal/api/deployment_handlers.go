@@ -183,6 +183,51 @@ func (s *Server) rollbackDeployment(w http.ResponseWriter, r *http.Request) {
 		notFound(w, "project_not_found", "project not found")
 		return
 	}
+	if target.Kind == "application" {
+		// An application version is the complete set of service images. Rolling
+		// back one service on its own would produce a version that never existed,
+		// so every service of the target deployment is restored together.
+		specs, serr := s.St.ApplicationPlan(r.Context(), target.ID)
+		if serr != nil || len(specs) == 0 {
+			conflict(w, "no_application_version", "this application deployment has no recorded service images to restore")
+			return
+		}
+		services := make([]store.ServiceDeployment, 0, len(specs))
+		for _, spec := range specs {
+			if spec.ImageDigest == "" {
+				conflict(w, "no_image", "service "+spec.Name+" has no immutable image digest; it cannot be restored")
+				return
+			}
+			services = append(services, store.ServiceDeployment{
+				ServiceID: spec.ServiceID, ServiceName: spec.Name, ServiceType: spec.Type,
+				ImageTag: spec.ImageTag, ImageDigest: spec.ImageDigest, InternalPort: spec.InternalPort,
+				HealthPath: spec.HealthPath, IsPublic: spec.Public, State: "built", BuildConfig: spec.BuildConfig,
+			})
+		}
+		dep, aerr := s.St.CreateDeployment(r.Context(), store.CreateDeploymentInput{
+			Project:     project,
+			Trigger:     "rollback",
+			Ref:         target.Ref,
+			TriggeredBy: userID(r),
+			RollbackOf:  target.ID,
+			Kind:        "application",
+			NetworkName: target.NetworkName,
+			Services:    services,
+		})
+		if aerr != nil {
+			serverErr(w, s.Log, "create application rollback", aerr)
+			return
+		}
+		_ = s.St.SetDeploymentCommit(r.Context(), dep.ID, target.CommitSHA, target.CommitMessage, target.CommitAuthor)
+		if err := s.St.EnqueueRuntimeJob(r.Context(), dep.ID, "deploy"); err != nil {
+			serverErr(w, s.Log, "queue rollback", err)
+			return
+		}
+		s.St.Audit(r.Context(), orgID, userID(r), "application.rollback_requested", "deployment", dep.ID,
+			map[string]any{"rollback_of": target.ID, "project": project.Slug, "services": len(services)}, clientIP(r))
+		writeJSON(w, http.StatusAccepted, dep)
+		return
+	}
 	dep, err := s.St.CreateDeployment(r.Context(), store.CreateDeploymentInput{
 		Project:          project,
 		Trigger:          "rollback",

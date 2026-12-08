@@ -84,6 +84,11 @@ type ServiceDeployment struct {
 	StartedAt       *time.Time  `json:"started_at,omitempty"`
 	ReadyAt         *time.Time  `json:"ready_at,omitempty"`
 	CreatedAt       time.Time   `json:"created_at"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	// DeploymentNumber and DeploymentCreatedAt are filled by history queries so a
+	// service timeline can show which application version each row belongs to.
+	DeploymentNumber    int       `json:"deployment_number,omitempty"`
+	DeploymentCreatedAt time.Time `json:"deployment_created_at,omitempty"`
 }
 
 const serviceColumns = `
@@ -463,6 +468,7 @@ type ServiceDeploymentUpdate struct {
 	ImageDigest     string
 	ImageSize       int64
 	HostPort        int
+	InternalPort    int
 	Error           string
 	MarkBuildStart  bool
 	MarkBuildFinish bool
@@ -478,6 +484,7 @@ func (s *Store) UpdateServiceDeployment(ctx context.Context, deploymentID, servi
 			image_digest=COALESCE(NULLIF($5,''), image_digest),
 			image_size_bytes=CASE WHEN $6 > 0 THEN $6 ELSE image_size_bytes END,
 			host_port=CASE WHEN $7 > 0 THEN $7 ELSE host_port END,
+			internal_port=CASE WHEN $13 > 0 THEN $13 ELSE internal_port END,
 			error=$8,
 			build_started_at=CASE WHEN $9 THEN now() ELSE build_started_at END,
 			build_finished_at=CASE WHEN $10 THEN now() ELSE build_finished_at END,
@@ -486,7 +493,8 @@ func (s *Store) UpdateServiceDeployment(ctx context.Context, deploymentID, servi
 			updated_at=now()
 		WHERE deployment_id=$1::uuid AND lower(service_name)=lower($2)`,
 		deploymentID, serviceName, u.State, u.ImageTag, u.ImageDigest, u.ImageSize, u.HostPort,
-		truncate(u.Error, 1000), u.MarkBuildStart, u.MarkBuildFinish, u.MarkStarted, u.MarkReady)
+		truncate(u.Error, 1000), u.MarkBuildStart, u.MarkBuildFinish, u.MarkStarted, u.MarkReady,
+		u.InternalPort)
 	return err
 }
 

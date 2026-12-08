@@ -111,8 +111,12 @@ CREATE TABLE IF NOT EXISTS configuration_versions (
     deployment_id  uuid REFERENCES deployments(id) ON DELETE SET NULL,
     note           text NOT NULL DEFAULT '',
     created_by     uuid REFERENCES users(id) ON DELETE SET NULL,
-    created_at     timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (project_id, scope, COALESCE(service_id, '00000000-0000-0000-0000-000000000000'::uuid), version)
+    created_at     timestamptz NOT NULL DEFAULT now()
 );
+-- A unique index (not a table constraint) because the key coalesces the nullable
+-- service id: project-wide and service-scoped versions each get their own series.
+CREATE UNIQUE INDEX IF NOT EXISTS configuration_versions_unique
+    ON configuration_versions (project_id, scope,
+        COALESCE(service_id, '00000000-0000-0000-0000-000000000000'::uuid), version);
 CREATE INDEX IF NOT EXISTS configuration_versions_project_idx
     ON configuration_versions (project_id, created_at DESC);
