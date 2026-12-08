@@ -126,6 +126,10 @@ shown by `GET /api/projects/{id}` (fields include `id`, `slug`, `subdomain`,
 | GET | `/api/deployments/{id}/logs/stream` | SSE stream of new log lines (`type`) |
 | GET | `/api/deployments/{id}/metrics` | Metric samples for this deployment |
 | GET | `/api/deployments/{id}/health` | Health-check history with status codes and latency |
+| GET | `/api/deployments/{id}/intelligence` | Inspection, preflight findings, diagnoses, remediations and derived recovery status in one response |
+| POST | `/api/deployments/{id}/remediations/{rid}/approve` | Applies a proposed repair to the project configuration and queues a new deployment |
+| POST | `/api/deployments/{id}/remediations/{rid}/reject` | Records the refusal; the deployment stays failed and nothing is applied |
+| GET | `/api/intelligence/metrics` | Deployment-intelligence metrics (`window=24h\|7d\|30d\|all`) with provenance |
 
 Deployment creation is idempotent per project: repeating a request with the same
 `idempotency_key` returns the existing deployment instead of queueing another.

@@ -3,13 +3,14 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { DeploymentTable } from "../components";
 import { LogView } from "../LogView";
+import { IntelligencePanel } from "./Intelligence";
 import {
   bytes, clock, digest, duration, ms, number, pct, repoLabel, shortSha, timeAgo,
 } from "../format";
 import { navigate } from "../router";
 import { Button, Card, CopyButton, Empty, ErrorNote, Field, Note, PageHeader, Sparkline, StateBadge, Tag, TrafficBars, Unavailable, useToast } from "../ui";
 
-type Tab = "deployments" | "logs" | "env" | "config";
+type Tab = "deployments" | "logs" | "intelligence" | "env" | "config";
 
 function hashDeployment(): string | undefined {
   const query = window.location.hash.split("?")[1] ?? "";
@@ -172,7 +173,7 @@ export function ProjectPage({ id }: { id: string }) {
       </Card>
 
       <div className="tabs" role="tablist" aria-label="Project sections">
-        {(["deployments", "logs", "env", "config"] as Tab[]).map((t) => (
+        {(["deployments", "logs", "intelligence", "env", "config"] as Tab[]).map((t) => (
           <button
             key={t}
             role="tab"
@@ -182,7 +183,7 @@ export function ProjectPage({ id }: { id: string }) {
             className={`tab ${tab === t ? "tab-on" : ""}`}
             onClick={() => setTab(t)}
           >
-            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : "Deployments"}
+            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : t === "intelligence" ? "Intelligence" : "Deployments"}
           </button>
         ))}
       </div>
@@ -250,6 +251,16 @@ export function ProjectPage({ id }: { id: string }) {
               </Card>
             </div>
           </div>
+        ) : null}
+
+        {tab === "intelligence" ? (
+          selected ? (
+            <IntelligencePanel deploymentId={selected} events={deploymentDetail.data?.events ?? []} />
+          ) : (
+            <Card title="Deployment intelligence">
+              <Empty>Select a deployment to see how Dockyard inspected, verified and repaired it.</Empty>
+            </Card>
+          )
         ) : null}
 
         {tab === "env" ? <EnvPanel projectID={id} /> : null}

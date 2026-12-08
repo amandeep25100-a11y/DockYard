@@ -21,6 +21,16 @@ func (s *Store) InsertContainer(ctx context.Context, deploymentID, dockerID, nam
 	return c, err
 }
 
+// ContainerNameTaken reports whether a container name is already recorded. The
+// containers table keeps the history of every attempt, so a recreated project
+// with the same slug and deployment numbers would otherwise collide with a name
+// it used before.
+func (s *Store) ContainerNameTaken(ctx context.Context, name string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM containers WHERE name=$1)`, name).Scan(&exists)
+	return exists, err
+}
+
 func (s *Store) UpdateContainer(ctx context.Context, id, containerState, health string, exitCode *int, stopReason string) error {
 	return s.exec(ctx, `UPDATE containers SET state=$2, health=$3, exit_code=$4, stop_reason=$5, updated_at=now()
 		WHERE id=$1::uuid`, id, containerState, health, exitCode, truncate(stopReason, 500))

@@ -127,7 +127,8 @@ type StalledDeployment struct {
 // than the given window while in a state that should last seconds.
 func (s *Store) StalledDeployments(ctx context.Context, olderThan time.Duration) ([]StalledDeployment, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id::text, state FROM deployments
-		WHERE state IN ('STARTING','HEALTH_CHECKING','DEPLOYING','ROLLING_BACK')
+		WHERE state IN ('STARTING','HEALTH_CHECKING','DEPLOYING','ROLLING_BACK',
+		                'INSPECTING','PREFLIGHT','VERIFYING_IMAGE','DIAGNOSING','REMEDIATING')
 		  AND updated_at < now() - $1::interval
 		ORDER BY created_at`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())))
 	if err != nil {
@@ -485,7 +486,7 @@ func (s *Store) InterruptedDeployments(ctx context.Context, maxAttempts int) ([]
 		FROM deployments d
 		LEFT JOIN projects p ON p.id=d.project_id
 		JOIN build_jobs j ON j.deployment_id=d.id
-		WHERE d.state IN ('CLONING','BUILDING')
+		WHERE d.state IN ('CLONING','INSPECTING','PREFLIGHT','BUILDING','VERIFYING_IMAGE','DIAGNOSING','REMEDIATING')
 		  AND j.lease_expires_at IS NOT NULL AND j.lease_expires_at < now()
 		  AND j.attempts < $1`, maxAttempts)
 	if err != nil {
@@ -623,7 +624,8 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context, maxAttempts int) ([]st
 func (s *Store) CrashLoopDeployments(ctx context.Context, maxAttempts int) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id::text FROM deployments d JOIN build_jobs j ON j.deployment_id=d.id
-		WHERE d.state IN ('QUEUED','CLONING','BUILDING') AND j.attempts >= $1
+		WHERE d.state IN ('QUEUED','CLONING','INSPECTING','PREFLIGHT','BUILDING','VERIFYING_IMAGE','DIAGNOSING','REMEDIATING')
+		  AND j.attempts >= $1
 		  AND (j.lease_expires_at IS NULL OR j.lease_expires_at < now())`, maxAttempts)
 	if err != nil {
 		return nil, err

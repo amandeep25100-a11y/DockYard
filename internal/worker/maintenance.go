@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -9,6 +10,16 @@ import (
 	"github.com/dockyard/dockyard/internal/state"
 	"github.com/dockyard/dockyard/internal/store"
 )
+
+// jsonBytes marshals structured evidence for the remediation audit trail. A
+// marshal failure yields an empty object rather than losing the record.
+func jsonBytes(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return b
+}
 
 // maintenanceLoop owns recovery: interrupted builds, abandoned runtime actions,
 // session and log retention.
@@ -48,7 +59,11 @@ func (w *Worker) recoverInterrupted(ctx context.Context) {
 		return
 	}
 	for _, d := range deps {
-		w.fail(ctx, d.ID, "build worker lease expired; the build was interrupted")
+		reason := "build worker lease expired; the build was interrupted"
+		// Failing the interrupted deployment settles the repairs that were applied
+		// to it, so the recovery record is written afterwards. Otherwise the
+		// recovery itself would be swept up as failed by its own failure.
+		w.fail(ctx, d.ID, reason)
 		if strings.HasPrefix(d.Trigger, "rollback") {
 			continue
 		}
@@ -59,7 +74,7 @@ func (w *Worker) recoverInterrupted(ctx context.Context) {
 		if perr != nil {
 			continue
 		}
-		_, cerr := w.st.CreateDeployment(ctx, store.CreateDeploymentInput{
+		replacement, cerr := w.st.CreateDeployment(ctx, store.CreateDeploymentInput{
 			Project:        project,
 			Trigger:        "manual",
 			Ref:            d.Ref,
@@ -69,6 +84,22 @@ func (w *Worker) recoverInterrupted(ctx context.Context) {
 		if cerr != nil {
 			w.log.Warn("queue replacement deployment", "deployment_id", d.ID, "error", cerr)
 			continue
+		}
+		// Worker recovery is a remediation like any other: it is recorded, and it
+		// stays "applied" until the replacement deployment actually runs.
+		remediationID, ierr := w.st.InsertRemediation(ctx, store.RemediationRow{
+			DeploymentID: d.ID, Rule: "worker_lease_recovery", IssueID: "worker_lease_expired:" + d.ID,
+			Status: "applied", Automated: true,
+			Reason:       "the worker that owned this build stopped renewing its lease, so the deployment was failed instead of being left half-built, and a replacement was queued with the same configuration",
+			Evidence:     jsonBytes(map[string]any{"state": d.State, "replacement_deployment": replacement.Number}),
+			Verification: "the replacement deployment reaches RUNNING with the same image configuration",
+		})
+		if ierr != nil {
+			w.log.Warn("record worker lease recovery", "deployment_id", d.ID, "error", ierr)
+			continue
+		}
+		if err := w.st.SetRemediationFollowUp(ctx, remediationID, replacement.ID); err != nil {
+			w.log.Warn("link recovery to replacement", "deployment_id", d.ID, "error", err)
 		}
 		w.log.Info("queued replacement deployment for interrupted build", "failed_deployment", d.ID)
 	}

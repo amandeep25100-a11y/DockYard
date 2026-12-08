@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>monorepo-split</title>
+    <link rel="stylesheet" href="/assets/app.css" />
+  </head>
+  <body>
+    <h1>monorepo-split</h1>
+    <p>Static frontend and API served from one container.</p>
+    <p>API says: <code id="out">…</code></p>
+    <script>
+      fetch("/api/greet?name=dockyard")
+        .then((r) => r.json())
+        .then((data) => {
+          document.getElementById("out").textContent = data.message;
+        })
+        .catch((err) => {
+          document.getElementById("out").textContent = "unavailable: " + err;
+        });
+    </script>
+  </body>
+</html>

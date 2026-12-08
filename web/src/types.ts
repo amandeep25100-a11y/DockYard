@@ -1,7 +1,158 @@
 export type DeploymentState =
-  | "QUEUED" | "CLONING" | "BUILDING" | "IMAGE_READY" | "STARTING"
-  | "HEALTH_CHECKING" | "DEPLOYING" | "RUNNING" | "FAILED"
-  | "ROLLING_BACK" | "CANCELLED" | "SUPERSEDED" | "STOPPED";
+  | "QUEUED" | "CLONING" | "INSPECTING" | "PREFLIGHT" | "BUILDING"
+  | "VERIFYING_IMAGE" | "IMAGE_READY" | "STARTING" | "HEALTH_CHECKING"
+  | "DEPLOYING" | "RUNNING" | "FAILED" | "ROLLING_BACK" | "CANCELLED"
+  | "SUPERSEDED" | "STOPPED" | "DIAGNOSING" | "REMEDIATION_PLANNED" | "REMEDIATING";
+
+// ---- Deployment Intelligence & Recovery ----
+
+export interface InspectionService {
+  name: string;
+  path: string;
+  kind: string;
+  language: string;
+  frameworks: string[];
+  manifest: string;
+  lockfile: string;
+  entry_point: string;
+  install_cmd: string;
+  build_cmd: string;
+  start_cmd: string;
+  output_dir: string;
+  port: number;
+  health_path: string;
+  routes: string[];
+  evidence: string[];
+  server: boolean;
+}
+
+export interface InspectionIssue { code: string; message: string; evidence: string[] }
+
+export interface Inspection {
+  root: string;
+  mode: "dockerfile" | "single" | "composed" | "unsupported" | "invalid";
+  monorepo: boolean;
+  services: InspectionService[];
+  frameworks: string[];
+  languages: string[];
+  build_root: string;
+  dockerfile_path: string;
+  nested_dockerfiles?: string[];
+  port: number;
+  health_path: string;
+  primary?: InspectionService;
+  frontend?: InspectionService;
+  generated_dockerfile?: string;
+  generated_from?: string[];
+  issues: InspectionIssue[];
+  notes: string[];
+  required_env?: { name: string; evidence: string; service: string }[];
+  secret_risks?: { path: string; kind: string }[];
+  scanned_files: number;
+  reason?: string;
+}
+
+export type FindingSeverity =
+  | "info" | "warning" | "recoverable" | "requires_user_action" | "critical_security";
+
+export interface Finding {
+  id: string;
+  rule: string;
+  severity: FindingSeverity;
+  component: string;
+  evidence: string[];
+  root_cause: string;
+  proposed_resolution: string;
+  auto_remediable: boolean;
+  requires_approval: boolean;
+  verification: string;
+}
+
+export interface PreflightReport {
+  build_ready: boolean;
+  blocked: boolean;
+  findings: Finding[];
+  summary: string;
+  configuration_generated: boolean;
+  generated_from?: string[];
+}
+
+export interface Diagnosis {
+  code: string;
+  category: string;
+  severity: string;
+  stage: string;
+  summary: string;
+  root_cause: string;
+  evidence: string[];
+  log_lines: string[];
+  retryable: boolean;
+  detected_port?: number;
+  exit_code?: number;
+  signal?: string;
+}
+
+export interface RemediationChange { field: string; from: string; to: string }
+
+export interface Remediation {
+  id: number;
+  deployment_id: string;
+  rule: string;
+  issue_id: string;
+  status: "proposed" | "applied" | "verified" | "failed" | "rejected" | "expired";
+  automated: boolean;
+  requires_approval: boolean;
+  reason: string;
+  verification: string;
+  generated_config?: string;
+  attempt: number;
+  error: string;
+  created_at: string;
+  applied_at?: string;
+  verified_at?: string;
+  changes_detail: RemediationChange[];
+  evidence_detail: string[];
+  approvable: boolean;
+}
+
+export interface RecoveryView { status: string; label: string; detail: string }
+
+export interface Intelligence {
+  deployment: Deployment;
+  inspection?: Inspection;
+  inspection_at?: string;
+  generated_by?: string;
+  preflight?: PreflightReport;
+  diagnoses: Diagnosis[];
+  remediations: Remediation[];
+  recovery: RecoveryView;
+  failure_taxonomy: string[];
+}
+
+export interface IntelligenceMetrics {
+  window: string;
+  window_start: string;
+  deployments: number;
+  finished: number;
+  succeeded: number;
+  failed: number;
+  success_rate: number;
+  avg_build_ms: number;
+  avg_recovery_ms: number;
+  recovered_deployments: number;
+  remediation_attempts: number;
+  remediation_verified: number;
+  remediation_failed: number;
+  remediation_success_rate: number;
+  remediation_rules: { rule: string; total: number; verified: number; failed: number }[];
+  pending_approval: number;
+  rollbacks: number;
+  worker_recoveries: number;
+  container_restarts_total: number;
+  failure_categories: { category: string; count: number }[];
+  failure_codes: { code: string; count: number }[];
+  provenance: string;
+}
 
 export interface User {
   id: string;
@@ -200,6 +351,10 @@ export interface DeploymentDetail {
   health: HealthCheck[];
   metrics: MetricSample[];
   metric_source: string;
+}
+
+export interface BuildConfigExtras extends BuildConfig {
+  architecture?: string;
 }
 
 export interface LogLine { id: number; stream: string; line: string; ts: string }

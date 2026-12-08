@@ -3,6 +3,49 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — 2026-12-09
+
+Deployment Intelligence & Recovery. See
+[docs/DEPLOYMENT_INTELLIGENCE.md](docs/DEPLOYMENT_INTELLIGENCE.md) for the report
+and the evidence from real deployments.
+
+### Added
+
+- **Repository inspection** (`internal/intel`): per-service framework, manifest,
+  lockfile, port, start command and health-route detection, nested-directory and
+  monorepo analysis, and build plans for single services, existing Dockerfiles and
+  a generated multi-stage frontend+backend image.
+- **Preflight** (`internal/preflight`): structured findings with severity,
+  evidence, root cause, proposed resolution, repair permission and verification;
+  informational findings never block.
+- **Structured diagnosis** (`internal/diagnose`): 30 build, runtime, health,
+  infrastructure and security codes with persisted evidence, exit codes and
+  signals.
+- **Safe remediation** (`internal/remediate`): automatic repairs for Dockerfile
+  path, nested service layout, port and health path, plus bounded transient
+  retries; generated configuration requires approval; prohibited classes are
+  refused; 3 attempts per deployment with exponential backoff and no repeated rule.
+- **Recovery**: candidate verification before traffic switch, lease recovery that
+  queues exactly one replacement, and remediation records linked to the deployment
+  whose outcome verifies them.
+- **APIs**: `GET /api/deployments/{id}/intelligence`, approve/reject remediation,
+  `GET /api/intelligence/metrics`.
+- **UI**: deployment-intelligence panel, diagnosis with evidence, remediation
+  history, derived recovery status and a phased deployment timeline; an
+  intelligence card with a window switch on the overview.
+- Migrations `0006_deployment_intelligence.sql` and
+  `0007_remediation_followup.sql`; fixtures in `examples/monorepo-split`,
+  `examples/dockerfile-nested` and `examples/port-mismatch`.
+
+### Fixed
+
+- Dockerfile paths now resolve inside the repository checkout, and generated
+  Dockerfiles are written to the build workspace instead of the checkout.
+- Repaired retries and recreated projects no longer collide on the
+  `containers.name` unique constraint.
+- An approved repair is verified by the deployment it queues, and a worker-lease
+  recovery is no longer marked failed by the failure that triggered it.
+
 ## [Unreleased] — 2026-12-06
 
 End-to-end implementation and data-integrity audit; see [docs/AUDIT.md](docs/AUDIT.md)

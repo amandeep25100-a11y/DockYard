@@ -95,15 +95,33 @@ stateDiagram-v2
   QUEUED --> CLONING
   QUEUED --> IMAGE_READY: rollback reuses image
   QUEUED --> CANCELLED
-  CLONING --> BUILDING
+  CLONING --> INSPECTING
+  CLONING --> BUILDING: root Dockerfile, legacy path
   CLONING --> FAILED
-  BUILDING --> IMAGE_READY
+  INSPECTING --> PREFLIGHT
+  INSPECTING --> FAILED
+  PREFLIGHT --> BUILDING
+  PREFLIGHT --> FAILED
+  PREFLIGHT --> DIAGNOSING: repair proposed
+  BUILDING --> VERIFYING_IMAGE
+  BUILDING --> DIAGNOSING
   BUILDING --> FAILED
+  VERIFYING_IMAGE --> IMAGE_READY
+  VERIFYING_IMAGE --> FAILED
+  DIAGNOSING --> REMEDIATION_PLANNED
+  DIAGNOSING --> FAILED
+  REMEDIATION_PLANNED --> REMEDIATING
+  REMEDIATION_PLANNED --> FAILED: approval required
+  REMEDIATING --> BUILDING: rebuild with repaired config
+  REMEDIATING --> STARTING
+  REMEDIATING --> FAILED
+  IMAGE_READY --> STARTING
   IMAGE_READY --> STARTING
   IMAGE_READY --> FAILED
   STARTING --> HEALTH_CHECKING
   STARTING --> FAILED
   HEALTH_CHECKING --> DEPLOYING
+  HEALTH_CHECKING --> DIAGNOSING: candidate failed verification
   HEALTH_CHECKING --> FAILED
   DEPLOYING --> RUNNING
   DEPLOYING --> FAILED
@@ -119,6 +137,13 @@ stateDiagram-v2
   SUPERSEDED --> [*]
   STOPPED --> [*]
 ```
+
+`INSPECTING`, `PREFLIGHT`, `VERIFYING_IMAGE`, `DIAGNOSING`, `REMEDIATION_PLANNED`
+and `REMEDIATING` belong to [Deployment Intelligence & Recovery](docs/DEPLOYMENT_INTELLIGENCE.md):
+the repository is inspected before a build, failures are classified before they
+are reported, and a permitted repair re-enters the lifecycle instead of rewriting
+the failed record. `FAILED` stays terminal; an approved repair queues a new
+deployment.
 
 `SUPERSEDED` and `STOPPED` extend the brief's list. Without `SUPERSEDED`, "which
 deployment serves traffic?" would be ambiguous after a successful replacement;

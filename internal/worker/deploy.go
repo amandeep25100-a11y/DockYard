@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,10 +11,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dockyard/dockyard/internal/diagnose"
 	"github.com/dockyard/dockyard/internal/docker"
+	"github.com/dockyard/dockyard/internal/intel"
+	"github.com/dockyard/dockyard/internal/remediate"
 	"github.com/dockyard/dockyard/internal/state"
 	"github.com/dockyard/dockyard/internal/store"
 )
+
+// healthFailure is a failed candidate verification. It never fails the
+// deployment on its own: the caller decides whether a safe repair exists before
+// the deployment is given up.
+type healthFailure struct {
+	detail   string
+	status   int
+	path     string
+	port     int
+	attempts int
+}
+
+func (e *healthFailure) Error() string {
+	return fmt.Sprintf("health check failed: %s", e.detail)
+}
 
 // deployImage takes a built image from IMAGE_READY to RUNNING.
 //
@@ -21,7 +40,134 @@ import (
 // the new container has passed health checks and the route has been switched,
 // then it is superseded and stopped. Any failure before the switch leaves the
 // old deployment untouched.
+//
+// The candidate is verified before traffic moves. If verification fails, the
+// failure is diagnosed and a bounded, permitted repair may be applied to a new
+// candidate — the previous healthy deployment is still serving throughout.
 func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
+	for attempt := 0; attempt <= remediate.MaxAttempts; attempt++ {
+		err := w.deployOnce(ctx, deploymentID, attempt)
+		if err == nil {
+			// Every applied repair is now proven: the deployment is serving.
+			_ = w.st.SettleRemediations(ctx, deploymentID, "verified", "")
+			return nil
+		}
+		var hf *healthFailure
+		if !errors.As(err, &hf) || ctx.Err() != nil {
+			return err
+		}
+		dep, derr := w.st.DeploymentByIDInternal(ctx, deploymentID)
+		if derr != nil {
+			return err
+		}
+		logs, _ := w.st.RuntimeLogTail(ctx, deploymentID, 200)
+		d := classifyHealth(hf, logs)
+		w.persistDiagnosis(ctx, deploymentID, d, nil)
+
+		attempts, perRule, _ := w.st.RemediationBudget(ctx, deploymentID)
+		proposal, refusal := remediate.Propose(remediate.Input{
+			Diagnosis: d, Report: w.reportFor(ctx, deploymentID), Config: dep.BuildConfig,
+			Attempts: attempts, RuleAttempts: perRule,
+		})
+		if proposal == nil {
+			w.fail(context.WithoutCancel(ctx), deploymentID, failureMessage(d, refusal))
+			return err
+		}
+		allowed, needsApproval, why := remediate.Authorize(proposal)
+		if !allowed {
+			w.fail(context.WithoutCancel(ctx), deploymentID, failureMessage(d, why))
+			return err
+		}
+		if needsApproval {
+			if _, rerr := w.recordProposal(ctx, deploymentID, proposal, attempts+1); rerr != nil {
+				w.log.Warn("record proposal", "error", rerr)
+			}
+			w.fail(context.WithoutCancel(ctx), deploymentID,
+				failureMessage(d, "a repair was proposed and needs your approval: "+proposal.Reason))
+			return err
+		}
+		if attempts >= remediate.MaxAttempts {
+			d.Code = diagnose.CodeRemediationExhaust
+			d.Summary = "no further safe repair is available"
+			w.persistDiagnosis(ctx, deploymentID, d, nil)
+			w.fail(context.WithoutCancel(ctx), deploymentID, failureMessage(d, "the automatic repair budget is exhausted"))
+			return err
+		}
+		if _, aerr := w.applyRepair(ctx, deploymentID, dep.OrgID, dep.BuildConfig, proposal, attempts+1); aerr != nil {
+			return aerr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(proposal.Backoff):
+		}
+	}
+	return fmt.Errorf("candidate verification did not succeed within the repair budget")
+}
+
+// classifyHealth turns a failed candidate verification into a health diagnosis,
+// preferring evidence from the application's own output.
+func classifyHealth(hf *healthFailure, logs []string) diagnose.Diagnosis {
+	d := diagnose.Classify(diagnose.Input{Stage: "health", Err: hf, Logs: logs})
+	// Log scanning may find nothing to latch onto; the probe result is then the
+	// primary evidence.
+	if d.Code == "" || d.Code == diagnose.CodeBuildFailed {
+		d.Code = diagnose.CodeStartupTimeout
+		d.Category = diagnose.CategoryHealth
+		d.Severity = diagnose.SeverityHigh
+		d.Summary = "the application did not answer its health check"
+		d.RootCause = fmt.Sprintf("GET %s on port %d did not return a successful status within the health-check window", hf.path, hf.port)
+	}
+	if hf.status == 404 || hf.status == 405 {
+		d.Code = diagnose.CodeHealthEndpointWrong
+		d.Category = diagnose.CategoryHealth
+		d.Summary = "the health check path does not exist"
+		d.RootCause = fmt.Sprintf("GET %s returned %d, so the application is running but that route is not", hf.path, hf.status)
+		d.Evidence = append(d.Evidence, fmt.Sprintf("probe status %d", hf.status))
+	}
+	if strings.Contains(strings.ToLower(hf.detail), "connection refused") {
+		d.Code = diagnose.CodeConnectionRefused
+		d.Category = diagnose.CategoryHealth
+		d.Summary = "nothing accepted the health-check connection"
+		d.RootCause = "the application did not bind the published port"
+	}
+	if p := diagnose.DetectListeningPort(logs); p > 0 && p != hf.port {
+		d.DetectedPort = p
+		d.Code = diagnose.CodePortNotListening
+		d.Category = diagnose.CategoryHealth
+		d.Summary = "the application listens on a different port than the deployment publishes"
+		d.RootCause = fmt.Sprintf("the application reported port %d while Dockyard probed %d", p, hf.port)
+		d.Evidence = append(d.Evidence, fmt.Sprintf("application log: listening on %d", p))
+	}
+	d.Evidence = append(d.Evidence, fmt.Sprintf("%d health probes over %s", hf.attempts, "the configured window"))
+	d.LogLines = tail(logs, 12)
+	return d
+}
+
+func tail(lines []string, n int) []string {
+	if len(lines) <= n {
+		return lines
+	}
+	return lines[len(lines)-n:]
+}
+
+// reportFor loads the persisted inspection report of a deployment.
+func (w *Worker) reportFor(ctx context.Context, deploymentID string) *intel.Report {
+	row, err := w.st.Inspection(ctx, deploymentID)
+	if err != nil {
+		return nil
+	}
+	var rep intel.Report
+	if json.Unmarshal(row.Payload, &rep) != nil {
+		return nil
+	}
+	return &rep
+}
+
+// deployOnce performs one candidate attempt. It leaves the deployment in
+// HEALTH_CHECKING (not FAILED) when verification fails, so the caller can
+// decide whether a repair is permitted.
+func (w *Worker) deployOnce(ctx context.Context, deploymentID string, attempt int) error {
 	dep, err := w.st.DeploymentByIDInternal(ctx, deploymentID)
 	if err != nil {
 		return err
@@ -29,7 +175,9 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 	if dep.State == string(state.Running) {
 		return nil // idempotent retry of a runtime action
 	}
-	if dep.State != string(state.ImageReady) {
+	switch state.State(dep.State) {
+	case state.ImageReady, state.Remediating:
+	default:
 		return fmt.Errorf("%w: %s cannot be deployed", errWrongState, dep.State)
 	}
 	project, err := w.st.ProjectForOrg(ctx, dep.OrgID, dep.ProjectID, nil)
@@ -64,11 +212,25 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		healthPath = "/" + healthPath
 	}
 
-	if err := w.st.Transition(ctx, dep.ID, state.ImageReady, state.Starting, "creating container"); err != nil {
+	if err := w.advance(ctx, dep.ID, state.Starting, "creating container"); err != nil {
 		return err
 	}
 
+	// Every attempt gets its own container name: the removed candidates of
+	// earlier attempts stay in the record, and a repaired retry never collides
+	// with the name a previous candidate used.
 	name := containerName(project.Slug, dep.Number)
+	if attempt > 0 {
+		name = containerName(fmt.Sprintf("%s-r%d", project.Slug, attempt), dep.Number)
+	}
+	// Container names are permanent records, so a name used by an earlier
+	// project with the same slug (or a deleted and recreated project) must not be
+	// reused. The deployment id keeps it unique and traceable.
+	if taken, terr := w.st.ContainerNameTaken(ctx, name); terr != nil {
+		w.log.Warn("check container name", "name", name, "error", terr)
+	} else if taken {
+		name = containerName(fmt.Sprintf("%s-%s", project.Slug, shortID(dep.ID)), dep.Number)
+	}
 	if _, inspectErr := w.dk.InspectContainer(ctx, name); inspectErr == nil {
 		_ = w.dk.RemoveContainer(ctx, name, true)
 	}
@@ -125,19 +287,19 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		return err
 	}
 	if err := w.dk.StartContainer(ctx, dockerID); err != nil {
-		w.discardContainer(context.WithoutCancel(ctx), dockerID, rec.ID, "start failed")
+		w.discardContainer(context.WithoutCancel(ctx), dep.ID, dockerID, rec.ID, "start failed")
 		w.fail(ctx, dep.ID, "container failed to start: "+err.Error())
 		return err
 	}
 	inspection, err := w.dk.InspectContainer(ctx, dockerID)
 	if err != nil {
-		w.discardContainer(context.WithoutCancel(ctx), dockerID, rec.ID, "inspect failed")
+		w.discardContainer(context.WithoutCancel(ctx), dep.ID, dockerID, rec.ID, "inspect failed")
 		w.fail(ctx, dep.ID, "container could not be inspected after start: "+err.Error())
 		return err
 	}
 	hostPort := publishedPort(inspection, internalPort)
 	if hostPort == 0 {
-		w.discardContainer(context.WithoutCancel(ctx), dockerID, rec.ID, "no published port")
+		w.discardContainer(context.WithoutCancel(ctx), dep.ID, dockerID, rec.ID, "no published port")
 		w.fail(ctx, dep.ID, "container did not publish a host port")
 		return fmt.Errorf("container %s published no port for %s", dockerID, portKey)
 	}
@@ -145,21 +307,31 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		return err
 	}
 	rec.HostPort = hostPort
+	// Capture the candidate's own output immediately: a startup failure is
+	// diagnosed from what the application says, not from a guess.
+	w.startLogStream(dep.ID, rec.ID, dockerID)
 
-	if err := w.st.Transition(ctx, dep.ID, state.Starting, state.HealthChecking,
+	if err := w.advance(ctx, dep.ID, state.HealthChecking,
 		fmt.Sprintf("container started on 127.0.0.1:%d", hostPort)); err != nil {
-		return err
+		w.log.Warn("transition to HEALTH_CHECKING failed", "error", err)
 	}
 
-	ok, lastErr := w.waitHealthy(ctx, dep.ID, hostPort, healthPath)
+	ok, lastErr, probes := w.waitHealthy(ctx, dep.ID, hostPort, healthPath)
 	if !ok {
-		w.discardContainer(context.WithoutCancel(ctx), dockerID, rec.ID, "health check failed")
-		w.fail(context.WithoutCancel(ctx), dep.ID, "health check failed: "+lastErr)
-		return fmt.Errorf("health check failed: %s", lastErr)
+		if ctx.Err() != nil {
+			w.discardContainer(context.WithoutCancel(ctx), dep.ID, dockerID, rec.ID, "cancelled during health check")
+			return ctx.Err()
+		}
+		w.discardContainer(context.WithoutCancel(ctx), dep.ID, dockerID, rec.ID, "health check failed")
+		status := 0
+		if checks, herr := w.st.HealthChecks(ctx, dep.ID, 1); herr == nil && len(checks) > 0 {
+			status = checks[0].StatusCode
+		}
+		return &healthFailure{detail: lastErr, status: status, path: healthPath,
+			port: internalPort, attempts: probes}
 	}
 
-	if err := w.st.Transition(ctx, dep.ID, state.HealthChecking, state.Deploying,
-		"switching traffic to new deployment"); err != nil {
+	if err := w.advance(ctx, dep.ID, state.Deploying, "switching traffic to new deployment"); err != nil {
 		return err
 	}
 	// Re-verify immediately before the switch. If the container regressed since
@@ -185,8 +357,6 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		return err
 	}
 
-	w.startLogStream(dep.ID, rec.ID, dockerID)
-
 	for _, oldID := range superseded {
 		w.retireDeployment(context.WithoutCancel(ctx), oldID, "superseded after traffic switch")
 	}
@@ -206,7 +376,7 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 
 // waitHealthy polls the container until it answers or the deadline passes. Every
 // attempt is persisted, so the dashboard shows the real probe history.
-func (w *Worker) waitHealthy(ctx context.Context, deploymentID string, port int, path string) (bool, string) {
+func (w *Worker) waitHealthy(ctx context.Context, deploymentID string, port int, path string) (bool, string, int) {
 	deadline := time.Now().Add(w.cfg.HealthTimeout)
 	interval := w.cfg.HealthInterval
 	if interval <= 0 {
@@ -225,15 +395,15 @@ func (w *Worker) waitHealthy(ctx context.Context, deploymentID string, port int,
 			w.log.Warn("persist health check", "error", err)
 		}
 		if ok {
-			return true, ""
+			return true, "", attempts
 		}
 		lastErr = detail
 		if time.Now().After(deadline) {
-			return false, fmt.Sprintf("%s (after %d attempts over %s)", lastErr, attempts, w.cfg.HealthTimeout)
+			return false, fmt.Sprintf("%s (after %d attempts over %s)", lastErr, attempts, w.cfg.HealthTimeout), attempts
 		}
 		select {
 		case <-ctx.Done():
-			return false, "cancelled: " + ctx.Err().Error()
+			return false, "cancelled: " + ctx.Err().Error(), attempts
 		case <-time.After(interval):
 		}
 	}
@@ -266,7 +436,8 @@ func probeHTTP(ctx context.Context, port int, path string) (bool, int, int, stri
 	return ok, resp.StatusCode, elapsed, detail
 }
 
-func (w *Worker) discardContainer(ctx context.Context, dockerID, recordID, reason string) {
+func (w *Worker) discardContainer(ctx context.Context, deploymentID, dockerID, recordID, reason string) {
+	w.stopStream(deploymentID)
 	if dockerID != "" {
 		_ = w.dk.StopContainer(ctx, dockerID, w.cfg.StopGracePeriod)
 		_ = w.dk.RemoveContainer(ctx, dockerID, true)
@@ -403,6 +574,15 @@ func ensurePort(env []string, port int) []string {
 		}
 	}
 	return append(env, fmt.Sprintf("PORT=%d", port))
+}
+
+// shortID is the unambiguous prefix of a deployment id used to keep container
+// names unique across deleted projects.
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 func containerName(slug string, number int) string {

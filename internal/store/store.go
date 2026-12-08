@@ -161,13 +161,18 @@ type Project struct {
 }
 
 type BuildConfig struct {
-	Language     string  `json:"language,omitempty"`
-	Dockerfile   string  `json:"dockerfile,omitempty"`
-	InstallCmd   string  `json:"install_cmd,omitempty"`
-	BuildCmd     string  `json:"build_cmd,omitempty"`
-	StartCmd     string  `json:"start_cmd,omitempty"`
-	Port         int     `json:"port,omitempty"`
-	HealthPath   string  `json:"health_path,omitempty"`
+	Language   string `json:"language,omitempty"`
+	Dockerfile string `json:"dockerfile,omitempty"`
+	InstallCmd string `json:"install_cmd,omitempty"`
+	BuildCmd   string `json:"build_cmd,omitempty"`
+	StartCmd   string `json:"start_cmd,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	HealthPath string `json:"health_path,omitempty"`
+	// Architecture records an approved non-default deployment architecture.
+	// It is only ever set by an operator decision; the value "generated"
+	// authorises Dockyard to build one image that serves a static frontend and
+	// a backend together.
+	Architecture string  `json:"architecture,omitempty"`
 	ReadOnlyRoot bool    `json:"readonly_rootfs,omitempty"`
 	MemoryMB     int64   `json:"memory_mb,omitempty"`
 	CPUs         float64 `json:"cpus,omitempty"`

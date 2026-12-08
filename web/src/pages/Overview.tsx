@@ -1,12 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { Metric, DeploymentTable } from "../components";
-import { bytes, number, pct, timeAgo, uptime } from "../format";
+import { bytes, duration, number, pct, timeAgo, uptime } from "../format";
 import { navigate } from "../router";
 import { Button, Card, Empty, ErrorNote, Note, PageHeader, Unavailable } from "../ui";
 
 export function OverviewPage() {
   const overview = useQuery({ queryKey: ["overview"], queryFn: api.overview, refetchInterval: 5000 });
+  // Deployment intelligence metrics are aggregated from stored deployment,
+  // diagnosis and remediation rows over a rolling 24h window.
+  const intel = useQuery({
+    queryKey: ["intel-metrics", "24h"],
+    queryFn: () => api.intelligenceMetrics("24h"),
+    refetchInterval: 15000,
+  });
   if (overview.isError) return <ErrorNote error={overview.error} />;
   const data = overview.data;
   const latestMetric = (deploymentId: string) => data?.metrics_by_deployment?.[deploymentId];
@@ -36,6 +43,51 @@ export function OverviewPage() {
           note={data ? `${data.builds_24h} builds started` : undefined}
         />
       </div>
+
+      <Card
+        title="Deployment intelligence · last 24 h"
+        subtitle={intel.data ? intel.data.provenance : "Aggregated from deployment, diagnosis and remediation records"}
+        actions={<Button variant="ghost" onClick={() => navigate("deployments")}>All deployments</Button>}
+      >
+        {!intel.data ? (
+          <div className="skeleton" aria-hidden="true" />
+        ) : intel.data.finished === 0 && intel.data.remediation_attempts === 0 ? (
+          <Empty>No finished deployments or repairs in this window. Nothing is estimated.</Empty>
+        ) : (
+          <div className="kpis kpis-inline">
+            <div className="kpi">
+              <span className="kpi-label">Success rate</span>
+              <span className="kpi-value mono">{pct(intel.data.success_rate * 100)}</span>
+              <span className="kpi-note">{intel.data.succeeded} of {intel.data.finished} finished</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">Avg build</span>
+              <span className="kpi-value mono">{duration(intel.data.avg_build_ms)}</span>
+              <span className="kpi-note">{intel.data.deployments} deployments started</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">Repairs</span>
+              <span className="kpi-value mono">{intel.data.remediation_verified}/{intel.data.remediation_attempts}</span>
+              <span className="kpi-note">verified of attempted</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">Avg recovery</span>
+              <span className="kpi-value mono">{intel.data.remediation_verified > 0 ? duration(intel.data.avg_recovery_ms) : "—"}</span>
+              <span className="kpi-note">{intel.data.worker_recoveries} worker recoveries</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">Awaiting approval</span>
+              <span className="kpi-value mono">{number(intel.data.pending_approval)}</span>
+              <span className="kpi-note">proposed repairs</span>
+            </div>
+            <div className="kpi">
+              <span className="kpi-label">Top failure</span>
+              <span className="kpi-value mono">{intel.data.failure_categories[0]?.category ?? "—"}</span>
+              <span className="kpi-note">{intel.data.failure_categories[0] ? `${intel.data.failure_categories[0].count} diagnoses` : "no diagnoses recorded"}</span>
+            </div>
+          </div>
+        )}
+      </Card>
 
       <Card
         title="Recent deployments"

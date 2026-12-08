@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dockyard/dockyard/internal/diagnose"
 	"github.com/dockyard/dockyard/internal/docker"
 	"github.com/dockyard/dockyard/internal/state"
 	"github.com/dockyard/dockyard/internal/store"
@@ -75,6 +76,26 @@ func (w *Worker) sampleMetrics(ctx context.Context) {
 				if insp.State.OOMKilled {
 					reason += " (OOM killed)"
 				}
+				// A running container that exits is an application failure, not a
+				// deployment failure: record it with the same taxonomy so the
+				// dashboard reports it next to build failures instead of hiding it.
+				logs, _ := w.st.RuntimeLogTail(ctx, c.DeploymentID, 200)
+				d := diagnose.Diagnosis{
+					Code: diagnose.CodeProcessExited, Category: diagnose.CategoryRuntime,
+					Severity: diagnose.SeverityHigh, Stage: "runtime",
+					Summary:   "the application container exited",
+					RootCause: reason,
+					Evidence:  []string{reason, "docker state: " + insp.State.Status},
+					LogLines:  tail(logs, 12),
+					ExitCode:  &exit,
+				}
+				if insp.State.OOMKilled {
+					d.Code = diagnose.CodeMemoryExhausted
+					d.Severity = diagnose.SeverityCritical
+					d.Summary = "the container exceeded its memory limit"
+					d.RootCause = fmt.Sprintf("the kernel killed the process (exit %d, OOM killed)", exit)
+				}
+				w.persistDiagnosis(ctx, c.DeploymentID, d, nil)
 				w.fail(ctx, c.DeploymentID, reason)
 				_ = w.st.AddDeploymentNote(ctx, c.DeploymentID, reason)
 				_ = w.st.InsertDrift(ctx, "container_exited", c.Name,
@@ -295,6 +316,19 @@ func (w *Worker) reconcile(ctx context.Context) {
 		target, terr := w.st.LiveDeployment(ctx, r.ProjectID)
 		if terr == nil && target.ID != "" {
 			if err := w.st.SetRoute(ctx, r.ProjectID, r.Hostname, target.ID); err == nil {
+				// Repairing a route is an automatic remediation; it is recorded in
+				// the same audit trail as build repairs.
+				if rid, rerr := w.st.InsertRemediation(ctx, store.RemediationRow{
+					DeploymentID: target.ID, Rule: "stale_route_removed",
+					IssueID: "stale_route:" + r.Hostname, Status: "verified", Automated: true,
+					Reason: "the route pointed at a deployment that is not serving; it now points at the live deployment",
+					Evidence: jsonBytes(map[string]any{
+						"hostname": r.Hostname, "previous_deployment": r.DeploymentID,
+						"repaired_to": target.ID,
+					}), Verification: "the proxy route resolves to a RUNNING deployment with a live container",
+				}); rerr == nil {
+					_ = w.st.UpdateRemediation(ctx, rid, "verified", "", nil, "")
+				}
 				_ = w.st.InsertDrift(ctx, "route_stale", r.Hostname, map[string]any{
 					"previous_deployment": r.DeploymentID, "repaired_to": target.ID,
 					"previous_state": r.DeploymentState,

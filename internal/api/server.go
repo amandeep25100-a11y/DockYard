@@ -112,6 +112,12 @@ func (s *Server) routes() {
 	m.Handle("GET /api/deployments/{id}/metrics", s.auth(s.deploymentMetrics))
 	m.Handle("GET /api/deployments/{id}/health", s.auth(s.deploymentHealth))
 
+	// Deployment Intelligence & Recovery
+	m.Handle("GET /api/deployments/{id}/intelligence", s.auth(s.deploymentIntelligence))
+	m.Handle("POST /api/deployments/{id}/remediations/{rid}/approve", s.auth(s.requireCSRF(s.approveRemediation)))
+	m.Handle("POST /api/deployments/{id}/remediations/{rid}/reject", s.auth(s.requireCSRF(s.rejectRemediation)))
+	m.Handle("GET /api/intelligence/metrics", s.auth(s.intelligenceMetrics))
+
 	m.Handle("GET /api/github/repos", s.auth(s.githubRepos))
 	m.Handle("GET /api/github/repos/{owner}/{repo}/branches", s.auth(s.githubBranches))
 

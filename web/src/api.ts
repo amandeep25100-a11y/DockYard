@@ -1,6 +1,6 @@
 import type {
-  AuditLog, Deployment, DeploymentDetail, Infrastructure, LogLine, Meta, Org, Overview,
-  Project, ProjectDetail, SecurityEvent, Session, User,
+  AuditLog, Deployment, DeploymentDetail, Infrastructure, Intelligence, IntelligenceMetrics,
+  LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent, Session, User,
 } from "./types";
 
 let csrfToken = "";
@@ -99,6 +99,15 @@ export const api = {
       body: JSON.stringify({ idempotency_key: crypto.randomUUID() }),
     }),
   deployment: (id: string) => request<DeploymentDetail>(`/api/deployments/${id}`),
+  intelligence: (id: string) => request<Intelligence>(`/api/deployments/${id}/intelligence`),
+  approveRemediation: (id: string, rid: number) =>
+    request<{ approved: boolean; deployment: Deployment }>(
+      `/api/deployments/${id}/remediations/${rid}/approve`, { method: "POST" }),
+  rejectRemediation: (id: string, rid: number) =>
+    request<{ rejected: boolean }>(
+      `/api/deployments/${id}/remediations/${rid}/reject`, { method: "POST" }),
+  intelligenceMetrics: (window: "24h" | "7d" | "30d" | "all" = "24h") =>
+    request<IntelligenceMetrics>(`/api/intelligence/metrics?window=${window}`),
   cancelDeployment: (id: string) =>
     request<{ cancelled: boolean }>(`/api/deployments/${id}/cancel`, { method: "POST" }),
   rollback: (id: string) => request<Deployment>(`/api/deployments/${id}/rollback`, { method: "POST" }),

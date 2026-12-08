@@ -1,0 +1,9 @@
+{
+  "name": "monorepo-split-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Static frontend for the monorepo regression scenario",
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

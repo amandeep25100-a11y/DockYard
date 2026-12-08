@@ -148,6 +148,9 @@ DOCKYARD_TEST_DATABASE_URL="$DATABASE_URL" go test ./tests/integration/...
 - [ARCHITECTURE.md](ARCHITECTURE.md) — components, state machine, concurrency and
   failure recovery, database ER diagram, key decisions and deviations.
 - [docs/API.md](docs/API.md) — endpoints, errors, pagination, SSE.
+- [docs/DEPLOYMENT_INTELLIGENCE.md](docs/DEPLOYMENT_INTELLIGENCE.md) — repository
+  inspection, preflight, failure diagnosis, safe remediation and recovery, with
+  the measurements from real deployments.
 - [docs/DATABASE.md](docs/DATABASE.md) — schema and access patterns.
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — measured latency and durations, with
   hardware and methodology.
