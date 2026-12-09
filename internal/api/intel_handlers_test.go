@@ -27,6 +27,12 @@ func TestRecoveryFor(t *testing.T) {
 			want: "recovered",
 		},
 		{
+			name: "a verified in-place repair does not make a failed deployment recovered",
+			dep:  store.Deployment{State: string(state.Failed)},
+			rows: []remediationView{{RemediationRow: store.RemediationRow{Status: "verified"}}},
+			want: "manual_intervention",
+		},
+		{
 			name: "failed deployment with a pending proposal awaits approval",
 			dep:  store.Deployment{State: string(state.Failed)},
 			rows: []remediationView{{RemediationRow: store.RemediationRow{

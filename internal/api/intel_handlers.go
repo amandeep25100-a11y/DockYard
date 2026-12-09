@@ -111,6 +111,9 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 	st := state.State(dep.State)
 	pending := false
 	verified := false
+	// verifiedFollowUp is true only when the repair produced a new deployment,
+	// so a verified in-place repair cannot hide a failure for another reason.
+	verifiedFollowUp := false
 	failedRepair := false
 	rejected := false
 	applied := false
@@ -120,6 +123,9 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 			pending = true
 		case "verified":
 			verified = true
+			if r.ResolvedDeploymentID != nil {
+				verifiedFollowUp = true
+			}
 		case "applied":
 			applied = true
 		case "rejected":
@@ -159,10 +165,15 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 				Detail: "the deployment failed and a proposed repair is waiting for your decision"}
 		}
 		// An approved repair queues a new deployment; this record stays FAILED,
-		// so the verified follow-up is what makes the recovery complete.
-		if verified {
+		// so only a verified follow-up makes the recovery complete. A repair that
+		// was verified in place did not stop this deployment from failing.
+		if verifiedFollowUp {
 			return recoveryView{Status: "recovered", Label: "Recovered",
 				Detail: "the repair was verified by a follow-up deployment that is serving traffic"}
+		}
+		if verified {
+			return recoveryView{Status: "manual_intervention", Label: "Manual intervention required",
+				Detail: "a repair was verified, but the deployment failed for another reason; the failure evidence is below"}
 		}
 		if rejected {
 			return recoveryView{Status: "manual_intervention", Label: "Manual intervention required",
