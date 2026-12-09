@@ -108,21 +108,61 @@ func RenderSingle(svc Service, port int) string {
 		fmt.Fprintf(&b, "ENV PORT=%d\nEXPOSE %d\n", port, port)
 		fmt.Fprintf(&b, "CMD [%q]\n", svc.StartCmd)
 	case "static":
-		// The nginx image already listens on 80. The port is not rewritten: a
-		// generated configuration that disagrees with the image's real listener
-		// makes every health probe fail, and static assets do not need a second
-		// listening port to be isolated.
+		// A static service is served by nginx on container port 80. The generated
+		// image runs unprivileged and keeps every writable path under /tmp, so it
+		// works with Dockyard's read-only root filesystem and with all Linux
+		// capabilities dropped. The stock image cannot start under those
+		// restrictions: nginx needs a writable cache directory and needs root only
+		// to chown it, which is exactly what a deployment candidate does not get.
 		fmt.Fprintf(&b, "FROM nginx:1.27-alpine\n")
 		if dir != "" {
 			fmt.Fprintf(&b, "COPY %s/ /usr/share/nginx/html/\n", dir)
 		} else {
 			fmt.Fprintf(&b, "COPY . /usr/share/nginx/html/\n")
 		}
-		fmt.Fprintf(&b, "EXPOSE 80\n")
+		b.WriteString("RUN printf '%s\\n'")
+		for _, line := range staticNginxConfig {
+			fmt.Fprintf(&b, " '%s'", line)
+		}
+		b.WriteString(" > /etc/nginx/nginx.conf\n")
+		fmt.Fprintf(&b, "EXPOSE %d\nUSER 101\n", StaticPort)
 	default:
 		b.WriteString("FROM scratch\n")
 	}
 	return b.String()
+}
+
+// StaticPort is the container port of a generated static service. The nginx
+// image always listens there, so the port model must not advertise another one.
+const StaticPort = 80
+
+// staticNginxConfig is written into the generated image as /etc/nginx/nginx.conf.
+// It defines the same site the stock image serves, but with a non-root process,
+// a pid file and cache directories under /tmp (which Dockyard mounts as tmpfs).
+var staticNginxConfig = []string{
+	"worker_processes auto;",
+	"pid /tmp/nginx.pid;",
+	"error_log /dev/stderr warn;",
+	"events { worker_connections 1024; }",
+	"http {",
+	"include /etc/nginx/mime.types;",
+	"default_type application/octet-stream;",
+	"access_log /dev/stdout;",
+	"client_body_temp_path /tmp/client_temp;",
+	"proxy_temp_path /tmp/proxy_temp;",
+	"fastcgi_temp_path /tmp/fastcgi_temp;",
+	"uwsgi_temp_path /tmp/uwsgi_temp;",
+	"scgi_temp_path /tmp/scgi_temp;",
+	"sendfile on;",
+	"server {",
+	"listen 80;",
+	"listen [::]:80;",
+	"server_name _;",
+	"root /usr/share/nginx/html;",
+	"index index.html;",
+	"location / { try_files $uri $uri/ /index.html; }",
+	"}",
+	"}",
 }
 
 func healthOrDefault(p string) string {
@@ -291,6 +331,11 @@ func (r *Report) Plan(root string, cfg store.BuildConfig) (BuildRequest, error) 
 				svc.Language, orDot(svc.Path))}
 		}
 		port := pickPort(cfg.Port, r.Port)
+		if svc.Language == "static" {
+			// The generated nginx image listens on 80 only; advertising another
+			// container port would bind and probe a socket that does not exist.
+			port = StaticPort
+		}
 		body := RenderSingle(svc, port)
 		return BuildRequest{
 			Mode: ModeSingle, ContextDir: joinPath(root, svc.Path),

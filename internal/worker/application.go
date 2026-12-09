@@ -263,10 +263,17 @@ func (w *Worker) buildOneService(ctx context.Context, run *buildRun, svc store.S
 		return row, nil
 	}
 
+	// A Compose `command:` is the operator's start command. It is carried on the
+	// service definition, so the build must honour it as well as build_config.
+	buildCfg := svc.BuildConfig
+	if buildCfg.StartCmd == "" && svc.Command != "" {
+		buildCfg.StartCmd = svc.Command
+	}
 	res, err := w.builder.BuildService(ctx, build.ServiceRequest{
 		DeploymentID: run.dep.ID, RepoDir: repoDir, ServiceName: svc.Name,
 		BuildRoot: svc.BuildRoot, Dockerfile: svc.Dockerfile,
-		BuildConfig: svc.BuildConfig, ImageTag: imageTagName,
+		Portless:    svc.InternalPort <= 0,
+		BuildConfig: buildCfg, ImageTag: imageTagName,
 		Logf: func(stream, line string) { logf(stream, "["+svc.Name+"] "+line) },
 	})
 	if err != nil {
@@ -372,8 +379,12 @@ func (w *Worker) deployApplication(ctx context.Context, deploymentID string) err
 		// application is worse than the previous healthy version.
 		for svc, rec := range created {
 			w.discardContainer(context.WithoutCancel(ctx), dep.ID+":"+svc, rec.DockerID, rec.ID, "application candidate failed")
-			_ = w.st.MarkServiceDeploymentsState(context.WithoutCancel(ctx), dep.ID, "{starting,built,pending}", "failed", cause.Error())
 		}
+		// Only the service that failed is marked failed. Its siblings are
+		// stopped with their own explanation, so the timeline does not blame a
+		// healthy frontend for a broken API.
+		_ = w.st.MarkServiceDeploymentsState(context.WithoutCancel(ctx), dep.ID, "{starting,built,pending}", "stopped",
+			"candidate discarded because "+firstNonEmpty(name, "another service")+" failed")
 		return cause
 	}
 
@@ -426,7 +437,19 @@ func (w *Worker) deployApplication(ctx context.Context, deploymentID string) err
 		return err
 	}
 
+	// The state machine is the same one single-container deployments use, so the
+	// application travels through HEALTH_CHECKING before DEPLOYING. Every
+	// required service already answered its readiness check at this point.
+	if err := w.advance(ctx, dep.ID, state.HealthChecking, "all required services passed their readiness checks"); err != nil {
+		_ = fail("", err, "promote")
+		w.fail(context.WithoutCancel(ctx), dep.ID, "the application could not enter health verification: "+err.Error())
+		return err
+	}
 	if err := w.advance(ctx, dep.ID, state.Deploying, "switching traffic to the new application version"); err != nil {
+		// A candidate that cannot be promoted is discarded: the previous active
+		// version must not be replaced by a half-verified application.
+		_ = fail("", err, "promote")
+		w.fail(context.WithoutCancel(ctx), dep.ID, "traffic switch could not start: "+err.Error())
 		return err
 	}
 	public := ""

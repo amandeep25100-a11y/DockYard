@@ -669,3 +669,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
   .auth-facts { grid-template-columns: 1fr; }
   .project-grid { grid-template-columns: 1fr; }
 }
+
+/* Multi-service views: dense, operational, no decoration. */
+.dep-graph { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.dep-graph li { padding: 6px 10px; border: 1px solid var(--border, #2a323c); border-radius: 6px; font-size: 12px; }
+.svc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.svc-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bad-text { color: #d98b8b; font-size: 12px; margin: 4px 0 0; overflow-wrap: anywhere; }
+.log-view { max-height: 320px; overflow: auto; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }

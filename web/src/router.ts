@@ -10,6 +10,7 @@ function parse(hash: string): Route {
   const parts = path.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "overview" };
   if (parts[0] === "projects" && parts[1]) return { name: "project", param: parts[1] };
+  if (parts[0] === "services" && parts[1]) return { name: "service", param: parts[1] };
   return { name: parts[0] };
 }
 

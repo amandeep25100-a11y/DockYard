@@ -1,6 +1,7 @@
 import type {
-  AuditLog, Deployment, DeploymentDetail, Infrastructure, Intelligence, IntelligenceMetrics,
-  LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent, Session, User,
+  AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence,
+  IntelligenceMetrics, LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent,
+  ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics, ServicesResponse, Session, User,
 } from "./types";
 
 let csrfToken = "";
@@ -115,6 +116,20 @@ export const api = {
   stop: (id: string) => request<{ queued: boolean }>(`/api/deployments/${id}/stop`, { method: "POST" }),
   logs: (id: string, type: "build" | "runtime", after = 0, limit = 500) =>
     request<{ logs: LogLine[]; next_after: number }>(`/api/deployments/${id}/logs?type=${type}&after=${after}&limit=${limit}`),
+
+  services: (projectId: string) => request<ServicesResponse>(`/api/projects/${projectId}/services`),
+  service: (id: string) => request<ServiceDetail>(`/api/services/${id}`),
+  serviceLogs: (id: string, tail = 200) =>
+    request<ServiceLogs>(`/api/services/${id}/logs?tail=${tail}`),
+  serviceMetrics: (id: string) => request<ServiceMetrics>(`/api/services/${id}/metrics`),
+  serviceHistory: (id: string) =>
+    request<{ service: string; deployments: ServiceDeploymentRow[] }>(`/api/services/${id}/deployments`),
+  deploymentServices: (id: string) =>
+    request<{ deployment: Deployment; kind: string; network: string; services: ServiceDeploymentRow[] }>(
+      `/api/deployments/${id}/services`),
+  configurationHistory: (projectId: string) =>
+    request<{ versions: ConfigVersion[]; project: string }>(
+      `/api/projects/${projectId}/configuration-history`),
 
   infrastructure: () => request<Infrastructure>("/api/infrastructure"),
   securityEvents: () => request<{ events: SecurityEvent[]; scope: string }>("/api/security/events"),

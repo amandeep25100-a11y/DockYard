@@ -162,7 +162,9 @@ func (s *Server) rollbackDeployment(w http.ResponseWriter, r *http.Request) {
 		forbidden(w, "forbidden", "read-only role cannot roll back")
 		return
 	}
-	if target.ImageTag == "" || target.ImageDigest == "" {
+	// An application deployment records its images per service; only a
+	// single-container deployment needs one deployment-level image.
+	if target.Kind != "application" && (target.ImageTag == "" || target.ImageDigest == "") {
 		conflict(w, "no_image", "this deployment has no built image to reuse")
 		return
 	}

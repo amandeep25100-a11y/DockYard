@@ -400,6 +400,128 @@ export interface Infrastructure {
   process: { uptime_seconds: number; goroutines: number };
 }
 
+// ---- Multi-service orchestration ----
+
+export interface ServiceDefinition {
+  id: string;
+  project_id: string;
+  name: string;
+  type: "frontend" | "backend" | "worker" | "database" | "cache" | "container";
+  source: "detected" | "configured" | "compose";
+  image?: string;
+  build_root: string;
+  dockerfile: string;
+  build_config: BuildConfig;
+  internal_port: number;
+  health_path: string;
+  command: string;
+  depends_on: string[];
+  public: boolean;
+  desired_state: string;
+  config_version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceState extends ServiceDefinition {
+  state: string;
+  live: boolean;
+  image_digest?: string;
+  container_name?: string;
+  container_id?: string;
+  host_port?: number;
+  container_state?: string;
+  health?: string;
+  restart_count?: number;
+  public_url?: string;
+  internal_address?: string;
+}
+
+export interface ServicesResponse {
+  services: ServiceState[];
+  application: boolean;
+  network: string;
+  config_versions: number;
+}
+
+export interface ServiceDeploymentRow {
+  id: string;
+  deployment_id: string;
+  service_id: string;
+  service_name: string;
+  service_type: string;
+  image_tag: string;
+  image_digest: string;
+  image_size_bytes: number;
+  state: string;
+  internal_port: number;
+  host_port: number;
+  health_path: string;
+  is_public: boolean;
+  error: string;
+  build_started_at?: string;
+  build_finished_at?: string;
+  started_at?: string;
+  ready_at?: string;
+  created_at: string;
+  deployment_number?: number;
+  deployment_created_at?: string;
+}
+
+export interface ServiceDetail {
+  service: ServiceState;
+  deployments: ServiceDeploymentRow[];
+  containers: Container[];
+  configuration: ConfigVersion[];
+  dependencies: string[];
+  internal_port: number;
+  public_service: boolean;
+}
+
+export interface ServiceLogs {
+  service: string;
+  container: string;
+  container_state?: string;
+  deployment_id?: string;
+  lines: string[];
+  note?: string;
+}
+
+export interface ServiceMetrics {
+  service: string;
+  available: boolean;
+  reason?: string;
+  container?: string;
+  state?: string;
+  running?: boolean;
+  restart_count?: number;
+  exit_code?: number;
+  oom_killed?: boolean;
+  started_at?: string;
+  host_port?: number;
+  memory_limit_mb?: number;
+  cpu_limit?: number;
+  cpu_percent?: number | null;
+  memory_bytes?: number | null;
+  memory_limit_bytes?: number | null;
+  health?: string;
+  failing_streak?: number;
+}
+
+export interface ConfigVersion {
+  id: string;
+  project_id: string;
+  service_id?: string;
+  scope: "project" | "service";
+  version: number;
+  config: BuildConfig;
+  source: string;
+  note: string;
+  created_by?: string;
+  deployment_id?: string;
+  created_at: string;
+}
+
 export interface Meta {
   product: string;
   tagline: string;

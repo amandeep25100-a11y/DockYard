@@ -270,3 +270,56 @@ func TestUsernameLengthEnforcedByDatabase(t *testing.T) {
 		t.Fatal("database accepted a 40+ character username")
 	}
 }
+
+// The edge resolves a route to the public service of an application, not to
+// whichever container happens to be newest. This is the query that feeds real
+// HTTP traffic, so it is covered against the real database.
+func TestRouteTargetsSelectsThePublicService(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	ns := fmt.Sprintf("%d", time.Now().UnixNano()%1e9)
+	u, org := user(t, st, ns, "r")
+	p := project(t, st, org, u, ns, "r")
+
+	dep, err := st.CreateDeployment(ctx, store.CreateDeploymentInput{
+		Project: p, Trigger: "manual", Ref: "main", IdempotencyKey: "route-" + ns,
+		Kind: "application", NetworkName: "itest-network-" + ns,
+		Services: []store.ServiceDeployment{
+			{ServiceName: "api", ServiceType: "backend", State: "built", ImageTag: "itest/api", ImageDigest: "sha256:api", InternalPort: 8000},
+			{ServiceName: "frontend", ServiceType: "frontend", State: "built", ImageTag: "itest/fe", ImageDigest: "sha256:fe", InternalPort: 80, IsPublic: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create deployment: %v", err)
+	}
+	// The frontend container is created first and the API after it, so a query
+	// that returns the newest container would route to the API.
+	if _, err := st.InsertServiceContainer(ctx, dep.ID, "frontend", "docker-fe-"+ns, "itest-fe-"+ns, 32890, 80); err != nil {
+		t.Fatalf("insert frontend container: %v", err)
+	}
+	if _, err := st.InsertServiceContainer(ctx, dep.ID, "api", "docker-api-"+ns, "itest-api-"+ns, 32891, 8000); err != nil {
+		t.Fatalf("insert api container: %v", err)
+	}
+	chain := []state.State{state.Cloning, state.Building, state.ImageReady, state.Starting, state.HealthChecking, state.Deploying}
+	cur := state.Queued
+	for _, next := range chain {
+		if err := st.Transition(ctx, dep.ID, cur, next, "test"); err != nil {
+			t.Fatalf("transition %s → %s: %v", cur, next, err)
+		}
+		cur = next
+	}
+	if _, err := st.PromoteDeployment(ctx, dep.ID, p.ID, p.Subdomain, "frontend", dep.Number); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	targets, err := st.RouteTargets(ctx)
+	if err != nil {
+		t.Fatalf("route targets: %v", err)
+	}
+	target, ok := targets[p.Subdomain]
+	if !ok {
+		t.Fatalf("no route target for %s", p.Subdomain)
+	}
+	if target.HostPort != 32890 {
+		t.Fatalf("route must point at the public service port 32890, got %d", target.HostPort)
+	}
+}

@@ -635,8 +635,36 @@ func (s *Server) importCompose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	converted := res.Convert()
+	// A re-import updates services that Compose created before. An operator-owned
+	// (configured or detected) definition is never overwritten by a file.
+	before, _ := s.St.ListServices(r.Context(), p.ID)
+	existing := map[string]store.Service{}
+	for _, e := range before {
+		existing[e.Name] = e
+	}
 	imported := make([]store.Service, 0, len(converted))
 	for _, svc := range converted {
+		if prev, ok := existing[svc.Name]; ok {
+			if prev.Source != "compose" {
+				conflict(w, "service_exists", "service "+svc.Name+" already exists with source "+prev.Source+"; it is not replaced by an import")
+				return
+			}
+			image, buildRoot, dockerfile := svc.Image, svc.BuildRoot, svc.Dockerfile
+			port, health, command := svc.InternalPort, svc.HealthPath, svc.Command
+			deps, public := svc.DependsOn, svc.Public
+			bc := svc.BuildConfig
+			updated, uerr := s.St.UpdateService(r.Context(), orgID, prev.ID, store.ServicePatch{
+				Image: &image, BuildRoot: &buildRoot, Dockerfile: &dockerfile,
+				InternalPort: &port, HealthPath: &health, Command: &command,
+				DependsOn: &deps, Public: &public, BuildConfig: &bc,
+			})
+			if uerr != nil {
+				conflict(w, "compose_import_failed", uerr.Error())
+				return
+			}
+			imported = append(imported, updated)
+			continue
+		}
 		svc.ProjectID = p.ID
 		created, cerr := s.St.CreateService(r.Context(), svc)
 		if cerr != nil {
@@ -649,7 +677,36 @@ func (s *Server) importCompose(w http.ResponseWriter, r *http.Request) {
 		}
 		imported = append(imported, created)
 	}
-	if err := validateServiceGraph(imported); err != nil {
+	// One service owns the project's hostname. A static frontend is the natural
+	// edge service; otherwise the first backend with a port is used. Compose has
+	// no notion of "public", so this choice is Dockyard's and is recorded.
+	publicID := ""
+	for _, svc := range imported {
+		if svc.Type == "frontend" {
+			publicID = svc.ID
+			break
+		}
+	}
+	if publicID == "" {
+		for _, svc := range imported {
+			if svc.Type == "backend" && svc.InternalPort > 0 {
+				publicID = svc.ID
+				break
+			}
+		}
+	}
+	all, _ := s.St.ListServices(r.Context(), p.ID)
+	if publicID != "" {
+		for _, svc := range all {
+			want := svc.ID == publicID
+			if svc.Public != want {
+				public := want
+				_, _ = s.St.UpdateService(r.Context(), orgID, svc.ID, store.ServicePatch{Public: &public})
+			}
+		}
+		all, _ = s.St.ListServices(r.Context(), p.ID)
+	}
+	if err := validateServiceGraph(all); err != nil {
 		for _, done := range imported {
 			_ = s.St.DeleteService(r.Context(), orgID, done.ID)
 		}

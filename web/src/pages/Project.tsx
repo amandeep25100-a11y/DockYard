@@ -10,7 +10,7 @@ import {
 import { navigate } from "../router";
 import { Button, Card, CopyButton, Empty, ErrorNote, Field, Note, PageHeader, Sparkline, StateBadge, Tag, TrafficBars, Unavailable, useToast } from "../ui";
 
-type Tab = "deployments" | "logs" | "intelligence" | "env" | "config";
+type Tab = "services" | "deployments" | "logs" | "intelligence" | "env" | "config";
 
 function hashDeployment(): string | undefined {
   const query = window.location.hash.split("?")[1] ?? "";
@@ -25,7 +25,7 @@ export function ProjectPage({ id }: { id: string }) {
     queryFn: () => api.project(id),
     refetchInterval: 4000,
   });
-  const [tab, setTab] = useState<Tab>(hashDeployment() ? "logs" : "deployments");
+  const [tab, setTab] = useState<Tab>(hashDeployment() ? "logs" : "services");
   const detail = project.data;
   const deployments = detail?.deployments ?? [];
   const [selected, setSelected] = useState<string | undefined>(hashDeployment() ?? detail?.live_deployment?.id);
@@ -173,7 +173,7 @@ export function ProjectPage({ id }: { id: string }) {
       </Card>
 
       <div className="tabs" role="tablist" aria-label="Project sections">
-        {(["deployments", "logs", "intelligence", "env", "config"] as Tab[]).map((t) => (
+        {(["services", "deployments", "logs", "intelligence", "env", "config"] as Tab[]).map((t) => (
           <button
             key={t}
             role="tab"
@@ -183,12 +183,14 @@ export function ProjectPage({ id }: { id: string }) {
             className={`tab ${tab === t ? "tab-on" : ""}`}
             onClick={() => setTab(t)}
           >
-            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : t === "intelligence" ? "Intelligence" : "Deployments"}
+            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : t === "intelligence" ? "Intelligence" : t === "services" ? "Services" : "Deployments"}
           </button>
         ))}
       </div>
 
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+        {tab === "services" ? <ServicesPanel projectID={id} /> : null}
+
         {tab === "deployments" ? (
           <Card title="Deployment history" subtitle="Immutable records. Rollback starts a new deployment from the selected image.">
             <DeploymentTable items={deployments} liveId={live?.id} empty="No deployments yet." />
@@ -213,6 +215,8 @@ export function ProjectPage({ id }: { id: string }) {
               </div>
               {selected ? <LogTabsBody selected={selected} /> : <Empty>Select a deployment to view its logs.</Empty>}
             </Card>
+
+            {selected ? <DeploymentServicesCard deploymentId={selected} /> : null}
 
             <div className="side-stack">
               <Card title="State timeline" subtitle="Persisted transitions with timestamps">
@@ -365,6 +369,7 @@ function ConfigurationPanel({ detail }: { detail: import("../types").ProjectDeta
   const p = detail.project;
   const bc = p.build_config;
   return (
+    <>
     <div className="two-col">
       <Card title="Repository" subtitle="Validated when the project was created">
         <dl className="kv">
@@ -387,6 +392,79 @@ function ConfigurationPanel({ detail }: { detail: import("../types").ProjectDeta
         <DeleteProject projectID={p.id} name={p.name} />
       </Card>
     </div>
+    <ConfigHistory projectID={p.id} />
+    </>
+  );
+}
+
+// ConfigHistory lists the promoted configuration versions the backend recorded.
+// It never edits them: a configuration becomes deployment input through a
+// verified repair, so this view is read-only by design.
+function ConfigHistory({ projectID }: { projectID: string }) {
+  const history = useQuery({
+    queryKey: ["config-history", projectID],
+    queryFn: () => api.configurationHistory(projectID),
+  });
+  const versions = history.data?.versions ?? [];
+  return (
+    <Card title="Configuration history" subtitle="Versioned snapshots. Promotion is a verified backend action, so this view is read-only.">
+      {history.isError ? <ErrorNote error={history.error} /> : null}
+      {history.isLoading ? <div className="skeleton" aria-hidden="true" /> : versions.length === 0 ? (
+        <Empty>No configuration versions have been recorded for this project.</Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <caption className="sr-only">Configuration versions</caption>
+            <thead>
+              <tr><th scope="col">Version</th><th scope="col">Scope</th><th scope="col">Source</th><th scope="col">Note</th><th scope="col">Deployment</th><th scope="col">Created</th></tr>
+            </thead>
+            <tbody>
+              {versions.map((v) => (
+                <tr key={v.id}>
+                  <td className="mono">v{v.version}</td>
+                  <td>{v.scope}</td>
+                  <td>{v.source}</td>
+                  <td>{v.note || "—"}</td>
+                  <td className="mono">{v.deployment_id ? "linked" : "—"}</td>
+                  <td title={clock(v.created_at)}>{timeAgo(v.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// DeploymentServicesCard shows the per-service state of one application
+// deployment. This is where a failure is attributed to the service that broke.
+function DeploymentServicesCard({ deploymentId }: { deploymentId: string }) {
+  const data = useQuery({
+    queryKey: ["deployment-services", deploymentId],
+    queryFn: () => api.deploymentServices(deploymentId),
+    refetchInterval: 4000,
+  });
+  const rows = data.data?.services ?? [];
+  if (data.isError) return <Card title="Services"><ErrorNote error={data.error} /></Card>;
+  return (
+    <Card title="Services in this deployment" subtitle={data.data ? `network ${data.data.network}` : "per-service state, image and port"}>
+      {rows.length === 0 ? <Empty>This deployment has no service records; it is a single-container deployment.</Empty> : (
+        <ul className="svc-list">
+          {rows.map((s) => (
+            <li key={s.id}>
+              <div className="svc-row">
+                <button className="linkish mono" onClick={() => navigate(`services/${s.service_id}`)}>{s.service_name}</button>
+                <Tag tone={s.state === "ready" ? "ok" : s.state === "failed" ? "bad" : "muted"}>{s.state}</Tag>
+                <span className="muted mono">{s.image_digest ? s.image_digest.replace("sha256:", "").slice(0, 12) : "no image"}</span>
+                <span className="muted mono">{s.internal_port ? `port ${s.internal_port}` : "portless"}</span>
+              </div>
+              {s.error ? <p className="bad-text">{s.error}</p> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }
 
@@ -412,5 +490,112 @@ function DeleteProject({ projectID, name }: { projectID: string; name: string })
         if (window.confirm(`Delete ${name}? This removes its route and deployment history.`)) remove.mutate();
       }}>Delete project</Button>
     </div>
+  );
+}
+
+// ServicesPanel is the application view of a project: every service with the
+// state the backend actually recorded, and the dependency edges that decide
+// startup order. Nothing here is inferred from a container merely existing.
+function ServicesPanel({ projectID }: { projectID: string }) {
+  const services = useQuery({
+    queryKey: ["services", projectID],
+    queryFn: () => api.services(projectID),
+    refetchInterval: 5000,
+  });
+
+  if (services.isError) return <ErrorNote error={services.error} />;
+  if (!services.data) return <div className="skeleton tall" aria-hidden="true" />;
+
+  const rows = services.data.services;
+  const ready = rows.filter((s) => s.state === "ready").length;
+  const failed = rows.filter((s) => s.state === "failed").length;
+  const edges: string[] = [];
+  for (const svc of rows) {
+    for (const dep of svc.depends_on) edges.push(`${svc.name} → ${dep}`);
+  }
+  const overall = failed > 0 ? "failed" : ready === rows.length ? "healthy" : "in progress";
+
+  return (
+    <>
+      <Card
+        title="Application"
+        subtitle={`${services.data.application ? "multi-service application" : "single service"} · network ${services.data.network}`}
+        actions={
+          <Button className="btn-xs" onClick={() => void services.refetch()} loading={services.isFetching}>
+            Refresh
+          </Button>
+        }
+      >
+        <div className="kpis kpis-inline">
+          <div className="kpi"><span className="kpi-label">Services</span><span className="kpi-value mono">{rows.length}</span></div>
+          <div className="kpi"><span className="kpi-label">Ready</span><span className="kpi-value mono">{ready}</span></div>
+          <div className="kpi"><span className="kpi-label">Failed</span><span className="kpi-value mono">{failed}</span></div>
+          <div className="kpi"><span className="kpi-label">Overall</span><span className="kpi-value"><Tag tone={overall === "healthy" ? "ok" : overall === "failed" ? "bad" : "muted"}>{overall}</Tag></span></div>
+        </div>
+        <p className="hint">
+          {failed > 0
+            ? `${failed} service${failed === 1 ? "" : "s"} failed, so the application is not healthy even if other services still run.`
+            : ready === rows.length
+              ? "Every service reports ready from its own readiness check."
+              : "Some services have not reached ready yet. The application is not promoted until all required services pass."}
+        </p>
+      </Card>
+
+      <Card title="Services" subtitle="State, health and placement of each service">
+        {rows.length === 0 ? (
+          <Empty>
+            This project has no service definitions. It deploys as one container; add services to run an
+            application with independent builds and a shared network.
+          </Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <caption className="sr-only">Project services</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Service</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Health</th>
+                  <th scope="col">Port</th>
+                  <th scope="col">Restarts</th>
+                  <th scope="col">Digest</th>
+                  <th scope="col">Depends on</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((s) => (
+                  <tr key={s.id}>
+                    <td>
+                      <button className="linkish mono" onClick={() => navigate(`services/${s.id}`)}>{s.name}</button>
+                      {s.public ? <Tag tone="ok">public</Tag> : null}
+                    </td>
+                    <td>{s.type}</td>
+                    <td><Tag tone={s.state === "ready" ? "ok" : s.state === "failed" ? "bad" : "muted"}>{s.state}</Tag></td>
+                    <td>{s.health ? <Tag tone={s.health === "healthy" ? "ok" : s.health === "unhealthy" ? "bad" : "muted"}>{s.health}</Tag> : <span className="muted">not reported</span>}</td>
+                    <td className="mono">{s.internal_port ? `${s.internal_port}${s.host_port ? ` → ${s.host_port}` : ""}` : "none"}</td>
+                    <td className="mono">{number(s.restart_count ?? 0)}</td>
+                    <td className="mono">{digest(s.image_digest)}</td>
+                    <td className="mono">{s.depends_on.length ? s.depends_on.join(", ") : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Dependency graph" subtitle="Startup order follows these edges; a cycle is a configuration error">
+        {edges.length === 0 ? (
+          <Empty>No service depends on another one.</Empty>
+        ) : (
+          <ul className="dep-graph">
+            {edges.map((e) => (
+              <li key={e} className="mono">{e}</li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </>
   );
 }

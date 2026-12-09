@@ -67,7 +67,10 @@ func (s *Store) CreateDeployment(ctx context.Context, in CreateDeploymentInput) 
 		}
 		initial := state.Queued
 		imageTag, imageDigest := in.ReuseImageTag, in.ReuseImageDigest
-		if rollback && imageTag == "" {
+		// A single-container rollback needs the image it restores. An application
+		// rollback pins one immutable digest per service instead, so the
+		// deployment-level image stays empty by design.
+		if rollback && imageTag == "" && len(in.Services) == 0 {
 			return fmt.Errorf("%w: rollback requires an image", ErrConflict)
 		}
 		var id string

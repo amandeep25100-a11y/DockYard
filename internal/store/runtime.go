@@ -314,10 +314,10 @@ func (s *Store) RouteTargets(ctx context.Context) (map[string]RouteTarget, error
 		JOIN projects p ON p.id=r.project_id
 		JOIN deployments d ON d.id=r.deployment_id
 		LEFT JOIN LATERAL (
-			SELECT host_port, health, state FROM containers
-			WHERE deployment_id=d.id AND removed_at IS NULL
-			  AND (r.service_name='' OR c.service_name=r.service_name)
-			ORDER BY created_at DESC LIMIT 1
+			SELECT sc.host_port, sc.health, sc.state FROM containers sc
+			WHERE sc.deployment_id=d.id AND sc.removed_at IS NULL
+			  AND (r.service_name='' OR sc.service_name=r.service_name)
+			ORDER BY sc.created_at DESC LIMIT 1
 		) c ON true
 		WHERE p.deleted_at IS NULL`)
 	if err != nil {

@@ -3,6 +3,43 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — multi-service verification
+
+Multi-Service Orchestration is now verified with real containers and real HTTP
+requests. See [docs/MULTI_SERVICE_EVIDENCE.md](docs/MULTI_SERVICE_EVIDENCE.md).
+
+### Fixed
+
+- **Static frontend refused connections.** The stock nginx image cannot start
+  with every capability dropped and a read-only root filesystem: its master
+  cannot create or chown `/var/cache/nginx`. The generated image now runs as UID
+  101 with its own config, listens on `0.0.0.0:80` and keeps every writable path
+  under `/tmp`.
+- **Edge route never resolved.** `RouteTargets` selected containers through an
+  alias that did not exist, so every refresh failed and the edge answered 404.
+  It now resolves the public service of the deployment.
+- **Portless workers were probed on a port.** A worker image no longer exposes a
+  port or an HTTP health check; readiness is liveness after the grace period.
+- **Promotion could not start.** Application deployments now pass through
+  `HEALTH_CHECKING` before `DEPLOYING`.
+- **Automatic rollback could not be queued** for an application: a rollback no
+  longer requires a deployment-level image when every service pins its digest.
+  Manual application rollback had the same restriction removed.
+- **Failure attribution** marks only the failing service `failed`; its siblings
+  are `stopped` with the reason.
+- **Compose re-import** updates compose-sourced services, uses `command:` as the
+  start command, and picks the public service (static frontend first).
+- **Legacy `build.sh` assumption** in the fixture documentation is gone; the
+  version branches are reproducible with `examples/multi-service/versions.sh`.
+
+### Added
+
+- Services tab, service detail page (logs, metrics, health, configuration,
+  history), per-service states in the deployment view, and configuration history
+  in the dashboard.
+- Regression tests: unprivileged static image, static port model, published-port
+  mapping, and route resolution against the real database.
+
 ## [Unreleased] — 2026-12-09
 
 Deployment Intelligence & Recovery. See

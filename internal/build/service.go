@@ -51,7 +51,11 @@ type ServiceRequest struct {
 	Dockerfile   string
 	BuildConfig  store.BuildConfig
 	ImageTag     string
-	Logf         func(stream, line string)
+	// Portless marks a service that intentionally has no network port (a
+	// worker). Its image must not advertise a port or a health check: Dockyard
+	// would otherwise probe a socket the process never needs to open.
+	Portless bool
+	Logf     func(stream, line string)
 }
 
 type ServiceResult struct {
@@ -121,6 +125,15 @@ func (b *Builder) BuildService(ctx context.Context, req ServiceRequest) (*Servic
 		return nil, &diagnose.Failure{Code: code, Stage: "preflight", Message: err.Error(), Evidence: evidence}
 	}
 
+	if req.Portless && plan.Generated {
+		// The generated image of a portless service keeps no port contract. The
+		// operator's definition is the authority: a worker has no port, so its
+		// image must not expose or health-check one.
+		plan.Body = stripPortContract(plan.Body)
+		plan.Port = 0
+		plan.HealthPath = ""
+		logf("system", "service "+req.ServiceName+" is portless: the image exposes no port and no HTTP health check")
+	}
 	dockerfile := plan.DockerfileAt
 	if plan.Generated {
 		// Never write generated configuration into the checkout: the repository is
@@ -191,6 +204,22 @@ func serviceDockerfilePath(buildRoot, dockerfile string) string {
 		return strings.TrimPrefix(df, root+"/")
 	}
 	return df
+}
+
+// stripPortContract removes EXPOSE and HEALTHCHECK instructions from a generated
+// Dockerfile. They describe an HTTP contract that a portless service does not
+// have, and a health check against a closed port would fail every deployment.
+func stripPortContract(body string) string {
+	lines := strings.Split(body, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "EXPOSE ") || strings.HasPrefix(trimmed, "HEALTHCHECK ") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 func sanitizeName(s string) string {

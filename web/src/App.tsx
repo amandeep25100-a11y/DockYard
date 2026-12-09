@@ -9,6 +9,7 @@ import { OverviewPage } from "./pages/Overview";
 import { ProjectPage } from "./pages/Project";
 import { ProjectsPage } from "./pages/Projects";
 import { SecurityPage } from "./pages/Security";
+import { ServicePage } from "./pages/Service";
 import { SettingsPage } from "./pages/Settings";
 import { navigate, useRoute } from "./router";
 import type { Meta, Session } from "./types";
@@ -163,12 +164,13 @@ function Shell({
           {route.name === "overview" ? <OverviewPage /> : null}
           {route.name === "projects" ? <ProjectsPage /> : null}
           {route.name === "project" && route.param ? <ProjectPage id={route.param} /> : null}
+          {route.name === "service" && route.param ? <ServicePage id={route.param} /> : null}
           {route.name === "deployments" ? <DeploymentsPage /> : null}
           {route.name === "infrastructure" ? <InfrastructurePage isAdmin={session.user.is_admin} /> : null}
           {route.name === "security" ? <SecurityPage /> : null}
           {route.name === "settings" ? <SettingsPage session={session} meta={meta} /> : null}
           {route.name === "about" ? <AboutPage /> : null}
-          {!["overview", "projects", "project", "deployments", "infrastructure", "security", "settings", "about"].includes(route.name) ? (
+          {!["overview", "projects", "project", "service", "deployments", "infrastructure", "security", "settings", "about"].includes(route.name) ? (
             <div className="empty"><p>Unknown page.</p><Button onClick={() => navigate("overview")}>Back to overview</Button></div>
           ) : null}
         </main>
