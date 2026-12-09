@@ -1,7 +1,8 @@
 import type {
   AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence,
   IntelligenceMetrics, LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent,
-  ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics, ServicesResponse, Session, User,
+  RepairProposal, ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics,
+  ServicesResponse, Session, User,
 } from "./types";
 
 let csrfToken = "";
@@ -107,6 +108,13 @@ export const api = {
   rejectRemediation: (id: string, rid: number) =>
     request<{ rejected: boolean }>(
       `/api/deployments/${id}/remediations/${rid}/reject`, { method: "POST" }),
+  repairProposals: (projectId: string) =>
+    request<{ proposals: RepairProposal[] }>(`/api/projects/${projectId}/repair-proposals`),
+  approveProposal: (id: string) =>
+    request<{ proposal: RepairProposal; deployment: Deployment }>(
+      `/api/repair-proposals/${id}/approve`, { method: "POST" }),
+  rejectProposal: (id: string) =>
+    request<RepairProposal>(`/api/repair-proposals/${id}/reject`, { method: "POST" }),
   intelligenceMetrics: (window: "24h" | "7d" | "30d" | "all" = "24h") =>
     request<IntelligenceMetrics>(`/api/intelligence/metrics?window=${window}`),
   cancelDeployment: (id: string) =>

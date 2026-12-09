@@ -38,6 +38,10 @@ func (w *Worker) maintenanceLoop(ctx context.Context) {
 			if n, err := w.st.ReclaimRuntimeJobs(ctx); err == nil && n > 0 {
 				w.log.Warn("requeued abandoned runtime actions", "count", n)
 			}
+			// An approval request that nobody answered must not stay open.
+			if n, err := w.st.ExpireProposals(ctx); err == nil && n > 0 {
+				w.log.Info("expired repair proposals", "count", n)
+			}
 		case <-hourly.C:
 			if n, err := w.st.PurgeExpiredSessions(ctx); err == nil && n > 0 {
 				w.log.Info("purged expired sessions", "count", n)

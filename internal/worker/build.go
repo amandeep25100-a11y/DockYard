@@ -272,6 +272,7 @@ func (w *Worker) buildWithRemediation(ctx context.Context, run *buildRun, logf f
 				w.log.Warn("record proposal", "error", recErr)
 			}
 			run.pendingID = id
+			w.recordRepairProposal(ctx, run.proj.ID, run.dep.ID, "", d, proposal, run.cfg)
 			return nil, errors.New(failureMessage(d, "a repair was proposed and needs your approval: "+proposal.Reason))
 		}
 		next, applyErr := w.applyRepair(ctx, run.dep.ID, run.dep.OrgID, run.cfg, proposal, run.attempts+1)
@@ -635,6 +636,7 @@ func (w *Worker) fail(ctx context.Context, deploymentID, reason string) {
 		w.log.Info("deployment marked failed", "deployment_id", deploymentID)
 		// An applied repair that never reached RUNNING is not a success.
 		_ = w.st.SettleRemediations(ctx, deploymentID, "failed", truncateReason(reason))
+		w.settleProposals(ctx, deploymentID, false, map[string]any{"reason": truncateReason(reason)})
 	}
 }
 

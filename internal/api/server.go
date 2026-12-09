@@ -118,6 +118,12 @@ func (s *Server) routes() {
 	m.Handle("POST /api/deployments/{id}/remediations/{rid}/reject", s.auth(s.requireCSRF(s.rejectRemediation)))
 	m.Handle("GET /api/intelligence/metrics", s.auth(s.intelligenceMetrics))
 
+	// Immutable repair proposals: the object an operator approves.
+	m.Handle("GET /api/projects/{id}/repair-proposals", s.auth(s.listRepairProposals))
+	m.Handle("GET /api/repair-proposals/{id}", s.auth(s.getRepairProposal))
+	m.Handle("POST /api/repair-proposals/{id}/approve", s.auth(s.requireCSRF(s.approveRepairProposal)))
+	m.Handle("POST /api/repair-proposals/{id}/reject", s.auth(s.requireCSRF(s.rejectRepairProposal)))
+
 	// Multi-service orchestration: services, application deployments,
 	// configuration history and safe Compose import.
 	m.Handle("GET /api/projects/{id}/services", s.auth(s.listServices))

@@ -52,6 +52,7 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		err := w.deployApplication(ctx, deploymentID)
 		if err == nil {
 			_ = w.st.SettleRemediations(ctx, deploymentID, "verified", "")
+			w.settleProposals(ctx, deploymentID, true, map[string]any{"result": "the application is serving traffic"})
 		}
 		return err
 	}
@@ -60,6 +61,7 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 		if err == nil {
 			// Every applied repair is now proven: the deployment is serving.
 			_ = w.st.SettleRemediations(ctx, deploymentID, "verified", "")
+			w.settleProposals(ctx, deploymentID, true, map[string]any{"result": "the deployment is serving traffic"})
 			return nil
 		}
 		var hf *healthFailure
@@ -92,6 +94,7 @@ func (w *Worker) deployImage(ctx context.Context, deploymentID string) error {
 			if _, rerr := w.recordProposal(ctx, deploymentID, proposal, attempts+1); rerr != nil {
 				w.log.Warn("record proposal", "error", rerr)
 			}
+			w.recordRepairProposal(ctx, dep.ProjectID, deploymentID, "", d, proposal, dep.BuildConfig)
 			w.fail(context.WithoutCancel(ctx), deploymentID,
 				failureMessage(d, "a repair was proposed and needs your approval: "+proposal.Reason))
 			return err

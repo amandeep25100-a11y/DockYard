@@ -139,6 +139,39 @@ export interface Diagnosis {
 
 export interface RemediationChange { field: string; from: string; to: string }
 
+export type ProposalStatus =
+  | "pending_approval" | "approved" | "rejected" | "expired" | "queued"
+  | "executing" | "succeeded" | "failed" | "verification_failed" | "superseded";
+
+// An immutable repair proposal: the object an operator approves. Its evidence,
+// change, configuration version and hash never change after creation.
+export interface RepairProposal {
+  id: string;
+  project_id: string;
+  deployment_id: string;
+  service_id?: string;
+  symptom_code: string;
+  root_cause_code: string;
+  evidence_snapshot: unknown;
+  proposed_change: unknown;
+  changes_detail: RemediationChange[];
+  scope: string;
+  permission: "automatic" | "approval" | "manual";
+  status: ProposalStatus;
+  approval_required: boolean;
+  decidable: boolean;
+  configuration_version: string;
+  proposal_hash: string;
+  created_at: string;
+  expires_at?: string;
+  approved_at?: string;
+  rejected_at?: string;
+  executed_at?: string;
+  verified_at?: string;
+  result?: unknown;
+  resolved_deployment_id?: string;
+}
+
 export interface Remediation {
   id: number;
   deployment_id: string;

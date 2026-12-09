@@ -41,6 +41,119 @@ const PHASES: { key: string; label: string; states: string[] }[] = [
   { key: "end", label: "Finished", states: ["ROLLING_BACK", "FAILED", "CANCELLED", "SUPERSEDED", "STOPPED"] },
 ];
 
+const PROPOSAL_TONE: Record<string, string> = {
+  pending_approval: "warn",
+  approved: "busy",
+  queued: "busy",
+  executing: "busy",
+  succeeded: "ok",
+  rejected: "muted",
+  expired: "muted",
+  superseded: "muted",
+  failed: "bad",
+  verification_failed: "bad",
+};
+
+// RepairProposals shows the immutable proposals of this deployment. Approval is
+// bound to the proposal hash and the configuration version it was computed
+// against; the backend refuses a stale, tampered or already-decided proposal.
+function RepairProposals({ projectId, deploymentId, onChanged }: {
+  projectId: string;
+  deploymentId: string;
+  onChanged: () => void;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const query = useQuery({
+    queryKey: ["repair-proposals", projectId],
+    queryFn: () => api.repairProposals(projectId),
+    refetchInterval: 10000,
+  });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["repair-proposals", projectId] });
+    onChanged();
+  };
+  const approve = useMutation({
+    mutationFn: (id: string) => api.approveProposal(id),
+    onSuccess: (res) => {
+      toast(`Proposal approved. Deployment #${res.deployment.number} queued with it.`, "ok");
+      refresh();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Approval failed", "bad"),
+  });
+  const reject = useMutation({
+    mutationFn: (id: string) => api.rejectProposal(id),
+    onSuccess: () => { toast("Proposal rejected. Nothing was changed.", "ok"); refresh(); },
+    onError: (e) => toast(e instanceof Error ? e.message : "Rejection failed", "bad"),
+  });
+  const rows = (query.data?.proposals ?? []).filter((p) => p.deployment_id === deploymentId);
+  if (rows.length === 0) return null;
+  return (
+    <Card
+      title="Repair proposals"
+      subtitle="Immutable, hashed proposals bound to this deployment and configuration version"
+    >
+      <div className="table-wrap">
+        <table className="table">
+          <caption className="sr-only">Repair proposals</caption>
+          <thead>
+            <tr>
+              <th scope="col">Status</th>
+              <th scope="col">Root cause</th>
+              <th scope="col">Change</th>
+              <th scope="col">Hash</th>
+              <th scope="col">Expires</th>
+              <th scope="col"><span className="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.id}>
+                <td><Tag tone={PROPOSAL_TONE[p.status] ?? "muted"}>{p.status.replace(/_/g, " ")}</Tag></td>
+                <td className="mono">{p.root_cause_code || p.symptom_code}</td>
+                <td>
+                  {p.changes_detail.length === 0 ? (
+                    <span className="hint">no configuration change</span>
+                  ) : p.changes_detail.map((c) => (
+                    <div key={c.field} className="mono cell-sub">
+                      {c.field}: {c.from || "(empty)"} → {c.to}
+                    </div>
+                  ))}
+                </td>
+                <td className="mono cell-sub">{p.proposal_hash.slice(0, 12)}</td>
+                <td className="cell-sub">{p.expires_at ? clock(p.expires_at) : "—"}</td>
+                <td>
+                  {p.decidable ? (
+                    <div className="row-actions">
+                      <Button
+                        variant="primary"
+                        onClick={() => approve.mutate(p.id)}
+                        disabled={approve.isPending || reject.isPending}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        onClick={() => reject.mutate(p.id)}
+                        disabled={approve.isPending || reject.isPending}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="hint">
+        Approval applies the change to the project configuration and queues a new deployment. A proposal is
+        superseded if the configuration changes first.
+      </p>
+    </Card>
+  );
+}
+
 export function IntelligencePanel({ deploymentId, events }: { deploymentId: string; events: Event[] }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -90,6 +203,12 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
           </Note>
         ) : null}
       </Card>
+
+      <RepairProposals
+        projectId={data.deployment.project_id}
+        deploymentId={deploymentId}
+        onChanged={refresh}
+      />
 
       {latest ? (
           <Card title="Failure diagnosis" subtitle="Classified from the repository and the real build output">
