@@ -207,10 +207,18 @@ func (w *Worker) buildServices(ctx context.Context, run *buildRun, services []st
 				// Attribute the failure to the service and to the application: a
 				// failed frontend build is not a backend failure.
 				w.markServiceFailed(ctx, run.dep.ID, svc.Name, err)
+				// The build plane investigated the failure against the checkout and
+				// already recorded it with the service name. A second, log-only
+				// diagnosis would contradict it, so it is only used as a fallback.
+				if f := diagnose.UnwrapFailure(err); f != nil && f.Investigation != nil {
+					d := *f.Investigation
+					logf("system", fmt.Sprintf("service %s failed to build: %s", svc.Name, d.Summary))
+					return nil, fmt.Errorf("service %q failed to build: %s", svc.Name, failureMessage(d, ""))
+				}
 				d := classifyServiceFailure(err, run.ring.Lines(), svc.Name, "build")
 				w.persistDiagnosis(ctx, run.dep.ID, d, err)
 				logf("system", fmt.Sprintf("service %s failed to build: %s", svc.Name, d.Summary))
-				return nil, fmt.Errorf("service %q failed to build: %w", svc.Name, err)
+				return nil, fmt.Errorf("service %q failed to build: %s", svc.Name, failureMessage(d, ""))
 			}
 			plan.results[svc.Name] = &sd
 			if svc.Public {

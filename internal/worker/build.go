@@ -506,6 +506,9 @@ func (w *Worker) persistDiagnosis(ctx context.Context, deploymentID string, d di
 
 func failureMessage(d diagnose.Diagnosis, refusal string) string {
 	msg := fmt.Sprintf("%s (%s). %s", d.Summary, d.Code, d.RootCause)
+	if !strings.HasSuffix(msg, ".") {
+		msg += "."
+	}
 	if refusal != "" {
 		msg += " No automatic repair was applied: " + refusal + "."
 	}

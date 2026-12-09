@@ -112,6 +112,7 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 	pending := false
 	verified := false
 	failedRepair := false
+	rejected := false
 	applied := false
 	for _, r := range rs {
 		switch r.Status {
@@ -121,7 +122,9 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 			verified = true
 		case "applied":
 			applied = true
-		case "failed", "rejected", "expired":
+		case "rejected":
+			rejected = true
+		case "failed", "expired":
 			failedRepair = true
 		}
 	}
@@ -154,6 +157,16 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 		if pending {
 			return recoveryView{Status: "awaiting_approval", Label: "Awaiting approval",
 				Detail: "the deployment failed and a proposed repair is waiting for your decision"}
+		}
+		// An approved repair queues a new deployment; this record stays FAILED,
+		// so the verified follow-up is what makes the recovery complete.
+		if verified {
+			return recoveryView{Status: "recovered", Label: "Recovered",
+				Detail: "the repair was verified by a follow-up deployment that is serving traffic"}
+		}
+		if rejected {
+			return recoveryView{Status: "manual_intervention", Label: "Manual intervention required",
+				Detail: "the proposed repair was rejected, so nothing was applied; the failure evidence is below"}
 		}
 		if failedRepair {
 			return recoveryView{Status: "manual_intervention", Label: "Manual intervention required",

@@ -167,10 +167,13 @@ type RemediationRow struct {
 	Attempt          int             `json:"attempt"`
 	Error            string          `json:"error"`
 	AppliedConfig    json.RawMessage `json:"applied_config,omitempty"`
-	CreatedAt        time.Time       `json:"created_at"`
-	AppliedAt        *time.Time      `json:"applied_at,omitempty"`
-	VerifiedAt       *time.Time      `json:"verified_at,omitempty"`
-	DecidedBy        *string         `json:"decided_by,omitempty"`
+	// ResolvedDeploymentID is the deployment that verifies this repair when the
+	// repair produced a new deployment instead of rewriting the failed one.
+	ResolvedDeploymentID *string    `json:"resolved_deployment_id,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	AppliedAt            *time.Time `json:"applied_at,omitempty"`
+	VerifiedAt           *time.Time `json:"verified_at,omitempty"`
+	DecidedBy            *string    `json:"decided_by,omitempty"`
 }
 
 func (s *Store) InsertRemediation(ctx context.Context, row RemediationRow) (int64, error) {
@@ -212,12 +215,12 @@ func (s *Store) Remediation(ctx context.Context, deploymentID string, id int64) 
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, deployment_id::text, rule, issue_id, status, automated, requires_approval, reason,
 		       evidence, changes, verification, generated_config, attempt, error, applied_config,
-		       created_at, applied_at, verified_at, decided_by::text
+		       created_at, applied_at, verified_at, decided_by::text, resolved_deployment_id::text
 		FROM remediations WHERE id=$1 AND deployment_id=$2::uuid`, id, deploymentID).
 		Scan(&row.ID, &row.DeploymentID, &row.Rule, &row.IssueID, &row.Status, &row.Automated,
 			&row.RequiresApproval, &row.Reason, &evidence, &changes, &row.Verification,
 			&row.GeneratedConfig, &row.Attempt, &row.Error, &applied, &row.CreatedAt,
-			&row.AppliedAt, &row.VerifiedAt, &row.DecidedBy)
+			&row.AppliedAt, &row.VerifiedAt, &row.DecidedBy, &row.ResolvedDeploymentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, ErrNotFound
 	}
@@ -229,7 +232,7 @@ func (s *Store) Remediations(ctx context.Context, deploymentID string) ([]Remedi
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, deployment_id::text, rule, issue_id, status, automated, requires_approval, reason,
 		       evidence, changes, verification, generated_config, attempt, error, applied_config,
-		       created_at, applied_at, verified_at, decided_by::text
+		       created_at, applied_at, verified_at, decided_by::text, resolved_deployment_id::text
 		FROM remediations WHERE deployment_id=$1::uuid ORDER BY id`, deploymentID)
 	if err != nil {
 		return nil, err
@@ -242,7 +245,7 @@ func (s *Store) Remediations(ctx context.Context, deploymentID string) ([]Remedi
 		if err := rows.Scan(&row.ID, &row.DeploymentID, &row.Rule, &row.IssueID, &row.Status,
 			&row.Automated, &row.RequiresApproval, &row.Reason, &evidence, &changes,
 			&row.Verification, &row.GeneratedConfig, &row.Attempt, &row.Error, &applied,
-			&row.CreatedAt, &row.AppliedAt, &row.VerifiedAt, &row.DecidedBy); err != nil {
+			&row.CreatedAt, &row.AppliedAt, &row.VerifiedAt, &row.DecidedBy, &row.ResolvedDeploymentID); err != nil {
 			return nil, err
 		}
 		row.Evidence, row.Changes, row.AppliedConfig = evidence, changes, applied
