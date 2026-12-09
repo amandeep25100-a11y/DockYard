@@ -156,7 +156,6 @@ function RepairProposals({ projectId, deploymentId, onChanged }: {
 
 export function IntelligencePanel({ deploymentId, events }: { deploymentId: string; events: Event[] }) {
   const qc = useQueryClient();
-  const toast = useToast();
   const query = useQuery({
     queryKey: ["intelligence", deploymentId],
     queryFn: () => api.intelligence(deploymentId),
@@ -167,20 +166,6 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
     void qc.invalidateQueries({ queryKey: ["project"] });
     void qc.invalidateQueries({ queryKey: ["deployment", deploymentId] });
   };
-  const approve = useMutation({
-    mutationFn: (id: number) => api.approveRemediation(deploymentId, id),
-    onSuccess: (res) => {
-      toast(`Repair approved. Deployment #${res.deployment.number} queued with it.`, "ok");
-      refresh();
-    },
-    onError: (e) => toast(e instanceof Error ? e.message : "Approval failed", "bad"),
-  });
-  const reject = useMutation({
-    mutationFn: (id: number) => api.rejectRemediation(deploymentId, id),
-    onSuccess: () => { toast("Repair rejected. Nothing was changed.", "ok"); refresh(); },
-    onError: (e) => toast(e instanceof Error ? e.message : "Rejection failed", "bad"),
-  });
-
   if (query.isError) {
     return <Card title="Deployment intelligence"><Note tone="bad">{query.error instanceof Error ? query.error.message : "Unavailable"}</Note></Card>;
   }
@@ -325,7 +310,7 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
         )}
       </Card>
 
-      <Card title="Remediation history" subtitle="Each decision with its reason, change and verification">
+              <Card title="Remediation history" subtitle="Each decision with its reason, change and verification; approvals are made on the proposal above">
         {data.remediations.length === 0 ? (
           <Empty>No repairs were proposed or applied for this deployment.</Empty>
         ) : (
@@ -340,7 +325,6 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
                   <th scope="col">Change</th>
                   <th scope="col">Verification</th>
                   <th scope="col">When</th>
-                  <th scope="col"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -362,14 +346,6 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
                     <td title={r.created_at}>
                       {timeAgo(r.created_at)}
                       {r.verified_at ? <span className="cell-sub">verified {timeAgo(r.verified_at)}</span> : null}
-                    </td>
-                    <td>
-                      {r.approvable ? (
-                        <div className="row-actions">
-                          <Button className="btn-xs" variant="primary" loading={approve.isPending} onClick={() => approve.mutate(r.id)}>Approve</Button>
-                          <Button className="btn-xs" variant="ghost" loading={reject.isPending} onClick={() => reject.mutate(r.id)}>Reject</Button>
-                        </div>
-                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -475,20 +451,25 @@ function EvidencePanel({ evidence }: { evidence: BuildEvidence }) {
 function InspectionBody({ data }: { data: Intelligence }) {
   const rep = data.inspection;
   if (!rep) return null;
+  // A report stored before a field existed, or with no entries, arrives as null.
+  // The panel must render it as empty instead of crashing the page.
+  const frameworks = rep.frameworks ?? [];
+  const services = rep.services ?? [];
+  const notes = rep.notes ?? [];
   return (
     <>
       <dl className="kv">
         <div><dt>Result</dt><dd><Tag tone={rep.mode === "unsupported" || rep.mode === "invalid" ? "bad" : "ok"}>{rep.mode}</Tag></dd></div>
         <div><dt>Monorepo</dt><dd>{rep.monorepo ? "yes" : "no"}</dd></div>
         <div><dt>Build root</dt><dd className="mono">{rep.build_root || "."}</dd></div>
-        <div><dt>Frameworks</dt><dd>{rep.frameworks.length > 0 ? rep.frameworks.join(", ") : "—"}</dd></div>
+        <div><dt>Frameworks</dt><dd>{frameworks.length > 0 ? frameworks.join(", ") : "—"}</dd></div>
         <div><dt>Files inspected</dt><dd className="mono">{rep.scanned_files}</dd></div>
         <div><dt>Internal port</dt><dd className="mono">{rep.port || "—"}</dd></div>
         <div><dt>Health path</dt><dd className="mono">{rep.health_path || "—"}</dd></div>
         <div><dt>Reported</dt><dd>{data.inspection_at ? clock(data.inspection_at) : "—"}</dd></div>
       </dl>
 
-      {rep.services.length > 0 ? (
+      {services.length > 0 ? (
         <>
           <h3 className="subhead">Detected services</h3>
           <div className="table-wrap">
@@ -507,12 +488,12 @@ function InspectionBody({ data }: { data: Intelligence }) {
                 </tr>
               </thead>
               <tbody>
-                {rep.services.map((s) => (
+                {services.map((s) => (
                   <tr key={`${s.path}-${s.language}`}>
                     <td className="mono">{s.path || "."}</td>
                     <td><Tag>{s.kind}</Tag></td>
                     <td className="mono">{s.language}</td>
-                    <td>{s.frameworks.join(", ") || "—"}</td>
+                    <td>{(s.frameworks ?? []).join(", ") || "—"}</td>
                     <td className="mono">{s.manifest}</td>
                     <td className="mono break">{s.start_cmd || "—"}</td>
                     <td className="mono">{s.port || "—"}</td>
@@ -536,11 +517,11 @@ function InspectionBody({ data }: { data: Intelligence }) {
         </>
       ) : null}
 
-      {rep.notes.length > 0 ? (
+      {notes.length > 0 ? (
         <>
           <h3 className="subhead">Notes</h3>
           <ul className="evidence">
-            {rep.notes.map((n, i) => <li key={i}>{n}</li>)}
+            {notes.map((n, i) => <li key={i}>{n}</li>)}
           </ul>
         </>
       ) : null}

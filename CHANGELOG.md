@@ -3,6 +3,41 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — immutable repair proposals
+
+An approval now names exactly one change, made against exactly one configuration
+version. See [docs/REPAIR_PROPOSALS.md](docs/REPAIR_PROPOSALS.md).
+
+### Added
+
+- `repair_proposals` (migration `0009`): the evidence, the proposed change, the
+  target configuration version and a hash of all of them. A trigger rejects any
+  update to those columns, so a proposal cannot be rewritten after the operator
+  has seen it.
+- `internal/proposals`: the proposal hash, the configuration-version hash, and a
+  state machine (`pending_approval` → `approved`/`rejected`/`expired`/`superseded`
+  → `queued` → `executing` → `succeeded`/`failed`/`verification_failed`).
+- `GET /api/projects/{id}/repair-proposals`, `GET /api/repair-proposals/{id}`,
+  `POST /api/repair-proposals/{id}/approve`, `POST /api/repair-proposals/{id}/reject`.
+- The repair proposal workspace in the deployment intelligence view, with the
+  change, the short hash, the expiry, and Approve/Reject. The remediation table
+  is now history only, so there is one decision surface.
+- Proposals expire through the worker's maintenance loop.
+
+### Fixed
+
+- **A verified repair still said "manual intervention required"** on the failed
+  deployment. The remediation now exposes the follow-up deployment that verified
+  it, and a verified follow-up is reported as recovered.
+- **A multi-service build recorded two diagnoses** (a log-only one and the
+  investigated one) and reported "exit status 1". Only the investigated diagnosis
+  is kept, and the message carries its root cause.
+- **The dashboard crashed on an empty inspection report**: a stored report with
+  `null` arrays blanked the page. The inspection panel now treats missing arrays
+  as empty.
+- **The page scrolled horizontally on narrow windows**: the visually hidden table
+  caption escaped its scroll container, and the tab bar did not scroll.
+
 ## [Unreleased] — repository-aware build diagnosis
 
 DIR now investigates the repository before it blames it. A build failure is

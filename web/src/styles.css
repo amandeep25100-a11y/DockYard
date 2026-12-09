@@ -306,7 +306,7 @@ a:hover { color: var(--accent-strong); text-decoration: underline; text-underlin
 
 /* ---------- tables ---------- */
 
-.table-wrap { overflow-x: auto; margin: 0 calc(-1 * var(--space-2)); }
+.table-wrap { overflow-x: auto; margin: 0 calc(-1 * var(--space-2)); position: relative; }
 .table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .table th {
   text-align: left; font-weight: 550; color: var(--faint);
@@ -410,11 +410,15 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 
 /* ---------- tabs ---------- */
 
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
+.tabs {
+  display: flex; gap: 2px; border-bottom: 1px solid var(--border);
+  /* Narrow windows scroll the tab bar instead of widening the page. */
+  overflow-x: auto; scrollbar-width: thin;
+}
 .tab {
   background: none; border: 0; border-bottom: 2px solid transparent;
   color: var(--muted); font: inherit; font-size: 12.5px; padding: 7px 10px; cursor: pointer;
-  margin-bottom: -1px;
+  margin-bottom: -1px; flex: 0 0 auto; white-space: nowrap;
 }
 .tab:hover { color: var(--text); }
 .tab-on { color: var(--text-strong); border-bottom-color: var(--accent); }
