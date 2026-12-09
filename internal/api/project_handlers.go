@@ -63,6 +63,19 @@ func validateBuildConfig(bc store.BuildConfig) error {
 			return fmt.Errorf("dockerfile must be a relative path inside the repository")
 		}
 	}
+	if bc.BuildRoot != "" {
+		if strings.HasPrefix(bc.BuildRoot, "/") || strings.Contains(bc.BuildRoot, "..") {
+			return fmt.Errorf("build_root must be a relative path inside the repository")
+		}
+	}
+	if len(bc.DockerignoreExceptions) > 10 {
+		return fmt.Errorf("too many dockerignore exceptions")
+	}
+	for _, line := range bc.DockerignoreExceptions {
+		if !strings.HasPrefix(line, "!") || len(line) > 200 || strings.ContainsAny(line, "\r\n\x00") {
+			return fmt.Errorf("dockerignore exceptions must be single !pattern lines")
+		}
+	}
 	for name, cmd := range map[string]string{
 		"install_cmd": bc.InstallCmd, "build_cmd": bc.BuildCmd, "start_cmd": bc.StartCmd,
 	} {

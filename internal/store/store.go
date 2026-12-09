@@ -176,10 +176,18 @@ type BuildConfig struct {
 	// It is only ever set by an operator decision; the value "generated"
 	// authorises Dockyard to build one image that serves a static frontend and
 	// a backend together.
-	Architecture string  `json:"architecture,omitempty"`
-	ReadOnlyRoot bool    `json:"readonly_rootfs,omitempty"`
-	MemoryMB     int64   `json:"memory_mb,omitempty"`
-	CPUs         float64 `json:"cpus,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	// BuildRoot is the repository-relative directory the build context starts
+	// from. Empty means the detected service root. It is set only by an
+	// automatic repair that proved the file the Dockerfile copies lives there.
+	BuildRoot string `json:"build_root,omitempty"`
+	// DockerignoreExceptions are operator-approved `!pattern` lines appended to
+	// the build context's .dockerignore inside the build workspace. The
+	// repository is never modified.
+	DockerignoreExceptions []string `json:"dockerignore_exceptions,omitempty"`
+	ReadOnlyRoot           bool     `json:"readonly_rootfs,omitempty"`
+	MemoryMB               int64    `json:"memory_mb,omitempty"`
+	CPUs                   float64  `json:"cpus,omitempty"`
 }
 
 type Deployment struct {

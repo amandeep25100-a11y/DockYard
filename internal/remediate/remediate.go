@@ -10,6 +10,7 @@ package remediate
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -82,12 +83,21 @@ var automatedRules = map[string]bool{
 	"health_path_corrected":        true,
 	"port_corrected":               true,
 	"transient_retry":              true,
+	// A generated Dockerfile is Dockyard's own output, so regenerating it is
+	// always inside Dockyard's authority.
+	"generated_paths_regenerated": true,
+	// Changing the build context is a configuration change proven by repository
+	// evidence, and the new context is validated inside the checkout.
+	"build_root_corrected": true,
 }
 
 // approvalRules change deployment architecture and therefore always require an
 // operator decision, recorded in the project configuration.
 var approvalRules = map[string]bool{
 	"generated_configuration": true,
+	// An exception to .dockerignore changes which files the build sees. It is
+	// applied to the build workspace only, and only after approval.
+	"dockerignore_exception": true,
 }
 
 // prohibited lists failure classes Dockyard refuses to repair automatically,
@@ -116,6 +126,9 @@ func Propose(in Input) (*Proposal, string) {
 		return nil, reason
 	}
 
+	if p := investigateRepair(in); p != nil {
+		return p, ""
+	}
 	if p := dockerfilePathRepair(in); p != nil {
 		return p, ""
 	}
@@ -138,7 +151,102 @@ func Propose(in Input) (*Proposal, string) {
 	case diagnose.CodeProcessExited, diagnose.CodeAppCrash:
 		return nil, "the application exited during startup; its own log output is the evidence a developer needs"
 	}
-	return nil, "no deterministic repair exists for " + in.Diagnosis.Code
+	// Never answer with a bare "no repair exists": say what to inspect and
+	// change, from the evidence Dockyard collected.
+	if in.Diagnosis.NextAction != "" {
+		return nil, in.Diagnosis.NextAction
+	}
+	return nil, "no deterministic repair exists for " + in.Diagnosis.Code +
+		"; inspect the build output and the referenced paths, then change the build configuration"
+}
+
+// investigateRepair maps a repository-aware root cause to a repair. Only a cause
+// that the evidence proves reaches a rule; an ambiguous cause returns nil so the
+// caller reports manual intervention instead of guessing.
+func investigateRepair(in Input) *Proposal {
+	d := in.Diagnosis
+	bx := d.Investigation
+	switch d.RootCauseCode {
+	case diagnose.RootGeneratedDockerfile:
+		reason := "Dockyard generated this Dockerfile and it copies paths the build context cannot contain"
+		evidence := append([]string{}, d.Evidence...)
+		if bx != nil {
+			reason = "the generated Dockerfile copies " + strings.Join(bx.SourcePaths, ", ") +
+				" while the build context is " + orDot(bx.BuildContext)
+		}
+		return &Proposal{
+			Rule:         "generated_paths_regenerated",
+			IssueID:      "generated_dockerfile_invalid:" + orDot(d.Service),
+			Reason:       reason,
+			Evidence:     evidence,
+			Automated:    true,
+			Verification: "the regenerated Dockerfile copies paths relative to the build context and the image builds",
+			Changes:      []Change{},
+		}
+	case diagnose.RootServiceRootMismatch, diagnose.RootBuildContextMismatch:
+		if bx == nil || bx.SuggestedContext == "" || in.Config.BuildRoot == bx.SuggestedContext {
+			return nil
+		}
+		return &Proposal{
+			Rule:    "build_root_corrected",
+			IssueID: "build_context_mismatch:" + orDot(in.Config.BuildRoot),
+			Reason: "the referenced file exists at " + path.Dir(firstActual(bx)) +
+				", so the build context must be " + orDot(bx.SuggestedContext) + "/",
+			Evidence:     append([]string{}, d.Evidence...),
+			Automated:    true,
+			Verification: "the image builds from the corrected context and copies the file the instruction names",
+			Changes: []Change{{
+				Field: "build_config.build_root", From: orDot(in.Config.BuildRoot), To: bx.SuggestedContext,
+			}},
+		}
+	case diagnose.RootDockerignoreExclude:
+		if bx == nil {
+			return nil
+		}
+		for _, p := range bx.Paths {
+			if p.Status != diagnose.StatusIgnored {
+				continue
+			}
+			exception := "!" + contextRelative(p.Resolved, in.Config.BuildRoot)
+			for _, existing := range in.Config.DockerignoreExceptions {
+				if existing == exception {
+					return nil // already approved and applied
+				}
+			}
+			return &Proposal{
+				Rule:             "dockerignore_exception",
+				IssueID:          "dockerignore_exclusion:" + p.Resolved,
+				Reason:           fmt.Sprintf("%q is excluded by the .dockerignore rule %q, so Docker never receives it", p.Path, p.IgnoreRule),
+				Evidence:         append([]string{"rule: " + p.IgnoreRule}, d.Evidence...),
+				Automated:        false,
+				RequiresApproval: true,
+				Verification:     "the file is part of the build context and the COPY step finds it",
+				Changes: []Change{{
+					Field: "build_config.dockerignore_exception", From: p.IgnoreRule, To: exception,
+				}},
+			}
+		}
+	}
+	return nil
+}
+
+func firstActual(bx *diagnose.BuildEvidence) string {
+	for _, p := range bx.Paths {
+		if p.ActualPath != "" {
+			return p.ActualPath
+		}
+	}
+	return "the repository"
+}
+
+// contextRelative turns a repository-relative path into a path relative to the
+// build context, which is what a .dockerignore pattern matches against.
+func contextRelative(resolved, buildRoot string) string {
+	root := strings.Trim(buildRoot, "/")
+	if root != "" {
+		return strings.TrimPrefix(strings.TrimPrefix(resolved, root), "/")
+	}
+	return strings.TrimPrefix(resolved, "/")
 }
 
 // ProposeForRepository produces a repair for a repository-level blocking
@@ -328,6 +436,20 @@ func Apply(cfg store.BuildConfig, changes []Change, port int, healthPath string)
 			next.StartCmd = c.To
 		case "build_config.architecture":
 			next.Architecture = c.To
+		case "build_config.build_root":
+			next.BuildRoot = c.To
+		case "build_config.dockerignore_exception":
+			if strings.HasPrefix(c.To, "!") {
+				found := false
+				for _, existing := range next.DockerignoreExceptions {
+					if existing == c.To {
+						found = true
+					}
+				}
+				if !found {
+					next.DockerignoreExceptions = append(next.DockerignoreExceptions, c.To)
+				}
+			}
 		}
 	}
 	if port > 0 {

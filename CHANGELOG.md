@@ -3,6 +3,39 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — repository-aware build diagnosis
+
+DIR now investigates the repository before it blames it. A build failure is
+parsed, measured against the checkout, classified as a root cause with a
+confidence level, and repaired only when the evidence proves the repair is safe.
+See [docs/DIR_V2.md](docs/DIR_V2.md).
+
+### Fixed
+
+- **Generated Dockerfile repeated the service directory.** For a repository
+  whose only application lived in `frontend/`, the generated Dockerfile copied
+  `frontend/package.json` while the build context was already `frontend/`, so
+  Docker reported `missing_source_file` and no repair existed. The renderer now
+  emits context-relative paths, and that cause is classified as
+  `generated_dockerfile_invalid` with an automatic regeneration.
+- **Generated Dockerfiles were written into the checkout.** Both build paths now
+  write them to the build workspace.
+
+### Added
+
+- `internal/buildlog`: BuildKit parser (steps, instructions, paths, stages, exit
+  codes, error classes) with real captured output as test data.
+- `internal/investigate`: context resolution, path measurement (file, directory,
+  symlink, broken symlink, case mismatch, traversal), `.dockerignore`
+  evaluation measured against Docker, and root-cause classification with
+  confidence, evidence, alternatives and next action.
+- Repairs: automatic `generated_paths_regenerated` and `build_root_corrected`,
+  approval-required `dockerignore_exception` applied to the build workspace.
+- `tests/fixtures/dir/`: twelve fixtures, each built with real Docker, with the
+  expected diagnosis asserted by unit and integration tests.
+- The failure card in the UI shows symptom, root cause, phase, service,
+  confidence, repair policy, measured paths and a next-action panel.
+
 ## [Unreleased] — multi-service verification
 
 Multi-Service Orchestration is now verified with real containers and real HTTP

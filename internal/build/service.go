@@ -10,6 +10,7 @@ import (
 
 	"github.com/dockyard/dockyard/internal/diagnose"
 	"github.com/dockyard/dockyard/internal/intel"
+	"github.com/dockyard/dockyard/internal/investigate"
 	"github.com/dockyard/dockyard/internal/store"
 )
 
@@ -76,6 +77,12 @@ func (b *Builder) BuildService(ctx context.Context, req ServiceRequest) (*Servic
 	logf := req.Logf
 	if logf == nil {
 		logf = func(string, string) {}
+	}
+	ring := newLogRing(400)
+	stream := logf
+	logf = func(s, line string) {
+		ring.add(line)
+		stream(s, line)
 	}
 	if b.Root == "" {
 		b.Root = os.TempDir()
@@ -154,12 +161,25 @@ func (b *Builder) BuildService(ctx context.Context, req ServiceRequest) (*Servic
 	logf("system", fmt.Sprintf("build plan: service=%s mode=%s language=%s context=%s port=%d",
 		req.ServiceName, rep.Mode, plan.Language, displayPath(req.RepoDir, plan.ContextDir), plan.Port))
 
+	if err := applyIgnoreExceptions(plan.ContextDir, cfg.DockerignoreExceptions, logf); err != nil {
+		return nil, &diagnose.Failure{Code: diagnose.CodeBuildContextInvalid, Stage: "preflight",
+			Message: "the approved .dockerignore exception could not be applied", Err: err}
+	}
 	if err := b.dockerBuild(ctx, workDir, plan.ContextDir, dockerfile, req.ImageTag, req.DeploymentID, logf); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, &diagnose.Failure{Code: diagnose.CodeBuildTimeout, Stage: "build",
 				Message: fmt.Sprintf("the build exceeded the configured timeout (%s) and was terminated", b.Timeout)}
 		}
-		return nil, &diagnose.Failure{Stage: "build", Message: "docker build failed for service " + req.ServiceName, Err: err}
+		inv := investigate.Run(investigate.Options{
+			RepoRoot:      req.RepoDir,
+			ContextRel:    displayPath(req.RepoDir, plan.ContextDir),
+			DockerfileRel: displayPath(req.RepoDir, dockerfile),
+			Generated:     plan.Generated,
+			Service:       req.ServiceName,
+			KnownRoots:    []string{req.BuildRoot},
+			Logs:          ring.lines(),
+		})
+		return nil, &diagnose.Failure{Stage: "build", Message: "docker build failed for service " + req.ServiceName, Err: err, Investigation: inv}
 	}
 
 	res := &ServiceResult{

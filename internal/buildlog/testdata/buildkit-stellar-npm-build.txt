@@ -1,0 +1,112 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.dockyard
+#1 transferring dockerfile: 396B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/node:22-alpine
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/7] FROM docker.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
+#4 resolve docker.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 0.0s done
+#4 DONE 0.0s
+
+#5 [2/7] WORKDIR /app
+#5 CACHED
+
+#6 [internal] load build context
+#6 transferring context: 313.32kB done
+#6 DONE 0.0s
+
+#7 [3/7] COPY package.json ./package.json
+#7 DONE 0.0s
+
+#8 [4/7] COPY package-lock.json ./package-lock.json
+#8 DONE 0.0s
+
+#9 [5/7] RUN npm ci
+#9 10.67 npm warn deprecated stellar-sdk@13.3.0: ⚠️ This package has moved to @stellar/stellar-sdk! 🚚
+#9 38.47 
+#9 38.47 added 407 packages, and audited 408 packages in 38s
+#9 38.47 
+#9 38.47 152 packages are looking for funding
+#9 38.47   run `npm fund` for details
+#9 38.75 
+#9 38.75 22 vulnerabilities (1 low, 4 moderate, 15 high, 2 critical)
+#9 38.75 
+#9 38.75 To address issues that do not require attention, run:
+#9 38.75   npm audit fix
+#9 38.75 
+#9 38.75 To address all issues (including breaking changes), run:
+#9 38.75   npm audit fix --force
+#9 38.75 
+#9 38.75 Run `npm audit` for details.
+#9 38.75 npm notice
+#9 38.75 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#9 38.75 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#9 38.75 npm notice To update run: npm install -g npm@12.2.3
+#9 38.75 npm notice
+#9 DONE 38.9s
+
+#10 [6/7] COPY ./ ./.
+#10 DONE 0.1s
+
+#11 [7/7] RUN npm run build
+#11 0.242 
+#11 0.242 > frontend@0.1.0 build
+#11 0.242 > next build
+#11 0.242 
+#11 0.469 [baseline-browser-mapping] The data in this module is over two months old.  To ensure accurate Baseline data, please update: `npm i baseline-browser-mapping@latest -D`
+#11 1.047 Attention: Next.js now collects completely anonymous telemetry regarding usage.
+#11 1.047 This information is used to shape Next.js' roadmap and prioritize features.
+#11 1.047 You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+#11 1.047 https://nextjs.org/telemetry
+#11 1.047 
+#11 1.061    ▲ Next.js 16.0.1 (Turbopack)
+#11 1.061 
+#11 1.126    Creating an optimized production build ...
+#11 1.299 [baseline-browser-mapping] The data in this module is over two months old.  To ensure accurate Baseline data, please update: `npm i baseline-browser-mapping@latest -D`
+#11 5.593 [baseline-browser-mapping] The data in this module is over two months old.  To ensure accurate Baseline data, please update: `npm i baseline-browser-mapping@latest -D`
+#11 16.41  ✓ Compiled successfully in 14.7s
+#11 16.42    Running TypeScript ...
+#11 19.14 Failed to compile.
+#11 19.14 
+#11 19.14 ./src/lib/soroban.ts:1:87
+#11 19.14 Type error: Cannot find module '@stellar/stellar-sdk' or its corresponding type declarations.
+#11 19.14 
+#11 19.14 [0m[31m[1m>[22m[39m[90m 1 |[39m [36mimport[39m { [33mContract[39m[33m,[39m [33mSorobanRpc[39m[33m,[39m [33mTransactionBuilder[39m[33m,[39m [33mNetworks[39m[33m,[39m [33mBASE_FEE[39m[33m,[39m [33mAddress[39m } [36mfrom[39m [32m'@stellar/stellar-sdk'[39m[33m;[39m
+#11 19.14  [90m   |[39m                                                                                       [31m[1m^[22m[39m
+#11 19.14  [90m 2 |[39m
+#11 19.14  [90m 3 |[39m [36mconst[39m [33mCONTRACT_ID[39m [33m=[39m process[33m.[39menv[33m.[39m[33mNEXT_PUBLIC_CONTRACT_ID[39m [33m||[39m [32m''[39m[33m;[39m
+#11 19.14  [90m 4 |[39m [36mconst[39m [33mRPC_URL[39m [33m=[39m [32m'https://soroban-testnet.stellar.org'[39m[33m;[39m[0m
+#11 19.19 Next.js build worker exited with code: 1 and signal: null
+#11 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1
+------
+ > [7/7] RUN npm run build:
+19.14 
+19.14 ./src/lib/soroban.ts:1:87
+19.14 Type error: Cannot find module '@stellar/stellar-sdk' or its corresponding type declarations.
+19.14 
+19.14 [0m[31m[1m>[22m[39m[90m 1 |[39m [36mimport[39m { [33mContract[39m[33m,[39m [33mSorobanRpc[39m[33m,[39m [33mTransactionBuilder[39m[33m,[39m [33mNetworks[39m[33m,[39m [33mBASE_FEE[39m[33m,[39m [33mAddress[39m } [36mfrom[39m [32m'@stellar/stellar-sdk'[39m[33m;[39m
+19.14  [90m   |[39m                                                                                       [31m[1m^[22m[39m
+19.14  [90m 2 |[39m
+19.14  [90m 3 |[39m [36mconst[39m [33mCONTRACT_ID[39m [33m=[39m process[33m.[39menv[33m.[39m[33mNEXT_PUBLIC_CONTRACT_ID[39m [33m||[39m [32m''[39m[33m;[39m
+19.14  [90m 4 |[39m [36mconst[39m [33mRPC_URL[39m [33m=[39m [32m'https://soroban-testnet.stellar.org'[39m[33m;[39m[0m
+19.19 Next.js build worker exited with code: 1 and signal: null
+------
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - JSONArgsRecommended: JSON arguments recommended for CMD to prevent unintended behavior related to OS signals (line 11)
+Dockerfile.dockyard:7
+--------------------
+   5 |     RUN npm ci
+   6 |     COPY ./ ./.
+   7 | >>> RUN npm run build
+   8 |     ENV NODE_ENV=production PORT=3000
+   9 |     EXPOSE 3000
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1

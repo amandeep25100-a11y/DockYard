@@ -1,0 +1,18 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 98B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for registry.invalid.example/dockyard/base:1.0
+#2 ERROR: failed to do request: Head "https://registry.invalid.example/v2/dockyard/base/manifests/1.0": dial tcp: lookup registry.invalid.example on 127.0.0.53:53: no such host
+------
+ > [internal] load metadata for registry.invalid.example/dockyard/base:1.0:
+------
+Dockerfile:1
+--------------------
+   1 | >>> FROM registry.invalid.example/dockyard/base:1.0
+   2 |     CMD ["true"]
+   3 |     
+--------------------
+ERROR: failed to build: failed to solve: registry.invalid.example/dockyard/base:1.0: failed to resolve source metadata for registry.invalid.example/dockyard/base:1.0: failed to do request: Head "https://registry.invalid.example/v2/dockyard/base/manifests/1.0": dial tcp: lookup registry.invalid.example on 127.0.0.53:53: no such host

@@ -1,0 +1,56 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.dockyard
+#1 transferring dockerfile: 420B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/node:22-alpine
+#2 DONE 3.1s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [2/7] WORKDIR /app
+#5 CACHED
+
+#6 [3/7] COPY frontend/package.json ./package.json
+#6 ERROR: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::nwa4roij8guzcyooheoo5388v: "/frontend/package.json": not found
+
+#7 [4/7] COPY frontend/package-lock.json ./package-lock.json
+#7 ERROR: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::nwa4roij8guzcyooheoo5388v: "/frontend/package-lock.json": not found
+
+#8 [5/7] RUN npm ci
+#8 CACHED
+
+#9 [6/7] COPY frontend/ ./
+#9 ERROR: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::nwa4roij8guzcyooheoo5388v: "/frontend": not found
+
+#10 [1/7] FROM docker.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
+#10 resolve docker.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 0.0s done
+#10 CANCELED
+------
+ > [3/7] COPY frontend/package.json ./package.json:
+------
+------
+ > [4/7] COPY frontend/package-lock.json ./package-lock.json:
+------
+------
+ > [6/7] COPY frontend/ ./:
+------
+
+ 1 warning found (use docker --debug to expand):
+ - JSONArgsRecommended: JSON arguments recommended for CMD to prevent unintended behavior related to OS signals (line 11)
+Dockerfile.dockyard:6
+--------------------
+   4 |     COPY frontend/package-lock.json ./package-lock.json
+   5 |     RUN npm ci
+   6 | >>> COPY frontend/ ./
+   7 |     RUN npm run build
+   8 |     ENV NODE_ENV=production PORT=3000
+--------------------
+ERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::nwa4roij8guzcyooheoo5388v: "/frontend": not found

@@ -1,0 +1,5 @@
+FROM alpine:3.20
+WORKDIR /app
+COPY frontend/package.json ./package.json
+COPY frontend/ ./
+CMD ["cat", "package.json"]

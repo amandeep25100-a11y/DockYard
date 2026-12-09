@@ -18,7 +18,9 @@ func TestStaticImageServesAsUnprivilegedNginx(t *testing.T) {
 
 	for _, want := range []string{
 		"FROM nginx:1.27-alpine",
-		"COPY frontend/ /usr/share/nginx/html/",
+		// The build context is the service directory, so the COPY source must be
+		// relative to it. `COPY frontend/ ...` would be a missing path.
+		"COPY ./ /usr/share/nginx/html/",
 		"listen 80;",
 		"client_body_temp_path /tmp/client_temp;",
 		"pid /tmp/nginx.pid;",

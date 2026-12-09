@@ -1,0 +1,39 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 106B done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/alpine:3.20
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/4] FROM docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+#4 resolve docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 115B done
+#5 DONE 0.0s
+
+#6 [2/4] WORKDIR /app
+#6 CACHED
+
+#7 [3/4] COPY package.json ./
+#7 DONE 0.0s
+
+#8 [4/4] COPY server.js ./
+#8 DONE 0.0s
+
+#9 exporting to image
+#9 exporting layers 0.1s done
+#9 exporting manifest sha256:65e44a640c26a337831a6b00e426bcdeb51147056d5f0761d0f0948ea969090c done
+#9 exporting config sha256:ad28d5c5acacf2a69d05db73ecc57ad77b6c45446c15f029b78b8d87e5f2b7f2 done
+#9 exporting attestation manifest sha256:9986941e36b54cf4423e60ce97272981602472be9ece56cb9be9f3973061f589 done
+#9 exporting manifest list sha256:5d0eb44f73ba66ff4d466fb37297ec1871af4eca98e2405ca44c97c466eacd90 done
+#9 naming to docker.io/library/dir-b-fixed:test done
+#9 unpacking to docker.io/library/dir-b-fixed:test 0.0s done
+#9 DONE 0.1s

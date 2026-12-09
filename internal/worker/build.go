@@ -232,11 +232,17 @@ func (w *Worker) buildWithRemediation(ctx context.Context, run *buildRun, logf f
 		}
 
 		var d diagnose.Diagnosis
-		if run.preflightDiagnosis != nil {
+		switch f := diagnose.UnwrapFailure(err); {
+		case run.preflightDiagnosis != nil:
 			// The inspection stage already classified this failure with richer
 			// evidence; record it once, not twice.
 			d = *run.preflightDiagnosis
-		} else {
+		case f != nil && f.Investigation != nil:
+			// The build plane investigated the failure against the checkout.
+			// Its root cause and evidence replace a log-only classification.
+			d = *f.Investigation
+			w.persistDiagnosis(ctx, run.dep.ID, d, err)
+		default:
 			d = diagnose.Classify(diagnose.Input{
 				Stage: stageOf(err), Err: err, Logs: run.ring.Lines(),
 			})

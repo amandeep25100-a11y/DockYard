@@ -1,6 +1,7 @@
 package remediate
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -189,7 +190,7 @@ func TestApplyIsDeterministic(t *testing.T) {
 		t.Fatal("Apply must not mutate its input")
 	}
 	again := Apply(cfg, p.Changes, 0, "")
-	if again != got {
+	if !reflect.DeepEqual(again, got) {
 		t.Fatal("Apply must be deterministic")
 	}
 }

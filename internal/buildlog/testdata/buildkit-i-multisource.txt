@@ -1,0 +1,37 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 93B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/alpine:3.20
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/3] FROM docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+#4 resolve docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 70B done
+#5 DONE 0.0s
+
+#6 [2/3] WORKDIR /app
+#6 CACHED
+
+#7 [3/3] COPY a.txt b.txt c.txt ./
+#7 ERROR: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::yn3sj97k0jl7gmi0myv7eltsw: "/b.txt": not found
+------
+ > [3/3] COPY a.txt b.txt c.txt ./:
+------
+Dockerfile:3
+--------------------
+   1 |     FROM alpine:3.20
+   2 |     WORKDIR /app
+   3 | >>> COPY a.txt b.txt c.txt ./
+   4 |     
+--------------------
+ERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::yn3sj97k0jl7gmi0myv7eltsw: "/b.txt": not found

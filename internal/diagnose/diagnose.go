@@ -92,6 +92,10 @@ type Failure struct {
 	Message  string
 	Evidence []string
 	Err      error
+	// Investigation is the repository-aware diagnosis, produced while the
+	// checkout still exists. The worker persists it instead of classifying the
+	// same output a second time.
+	Investigation *Diagnosis
 }
 
 func (f *Failure) Error() string {
@@ -115,6 +119,48 @@ func UnwrapFailure(err error) *Failure {
 	return nil
 }
 
+// Root-cause codes. A symptom says what Docker reported; a root cause says why
+// it happened, after Dockyard inspected the repository. They are separate
+// vocabularies on purpose: `missing_source_file` is a symptom that several
+// different faults produce.
+const (
+	RootMissingSourceFile    = "missing_source_file"
+	RootBuildContextMismatch = "build_context_mismatch"
+	RootDockerignoreExclude  = "dockerignore_exclusion"
+	RootDockerfilePath       = "dockerfile_path_mismatch"
+	RootServiceRootMismatch  = "service_root_mismatch"
+	RootCaseMismatch         = "case_sensitive_path_mismatch"
+	RootGeneratedDockerfile  = "generated_dockerfile_invalid"
+	RootDependencyManifest   = "dependency_manifest_missing"
+	RootInvalidBuildCommand  = "invalid_build_command"
+	RootBuildStageFailure    = "build_stage_failure"
+	RootUnsafePath           = "unsafe_build_path"
+	RootBaseImageUnavailable = "base_image_unavailable"
+	RootUnknown              = "unknown_root_cause"
+)
+
+// Confidence levels. Each one has a fixed meaning, so a score is never shown
+// without the evidence that produced it.
+//
+//	verified — the evidence directly proves the cause (the path was resolved
+//	           and measured: it exists here and not there).
+//	likely   — strong indirect evidence; one named alternative remains.
+//	possible — the evidence is consistent with the cause but not sufficient.
+//	unknown  — the failure could not be investigated.
+const (
+	ConfidenceVerified = "verified"
+	ConfidenceLikely   = "likely"
+	ConfidencePossible = "possible"
+	ConfidenceUnknown  = "unknown"
+)
+
+// Repair policies, in increasing order of operator involvement.
+const (
+	PolicyAutomatic = "automatic"
+	PolicyApproval  = "approval"
+	PolicyManual    = "manual"
+)
+
 // Diagnosis is the persisted result of classification.
 type Diagnosis struct {
 	Code      string   `json:"code"`
@@ -125,6 +171,19 @@ type Diagnosis struct {
 	RootCause string   `json:"root_cause"`
 	Evidence  []string `json:"evidence"`
 	LogLines  []string `json:"log_lines"`
+	// RootCauseCode is the investigated cause; Code stays the observed symptom.
+	RootCauseCode string `json:"root_cause_code,omitempty"`
+	Confidence    string `json:"confidence,omitempty"`
+	ConfidenceWhy string `json:"confidence_reason,omitempty"`
+	Service       string `json:"service,omitempty"`
+	Phase         string `json:"phase,omitempty"`
+	RepairPolicy  string `json:"repair_policy,omitempty"`
+	// Verification states how a repair would be proven to work.
+	Verification string   `json:"verification,omitempty"`
+	NextAction   string   `json:"next_action,omitempty"`
+	Alternatives []string `json:"alternatives,omitempty"`
+	// Investigation is the build evidence the cause was derived from.
+	Investigation *BuildEvidence `json:"investigation,omitempty"`
 	// Retryable means the same inputs may succeed unchanged (a transient
 	// condition). Retrying a deterministic failure is prohibited.
 	Retryable bool `json:"retryable"`
@@ -133,6 +192,59 @@ type Diagnosis struct {
 	DetectedPort int    `json:"detected_port,omitempty"`
 	ExitCode     *int   `json:"exit_code,omitempty"`
 	Signal       string `json:"signal,omitempty"`
+}
+
+// BuildEvidence is what Dockyard measured about a failed build: the instruction,
+// the resolved build context and whether each referenced path is visible to
+// Docker. Every path is repository-relative or context-relative; an absolute host
+// path is never recorded.
+type BuildEvidence struct {
+	DockerfilePath    string         `json:"dockerfile_path,omitempty"`
+	DockerfileLine    int            `json:"dockerfile_line,omitempty"`
+	Instruction       string         `json:"instruction,omitempty"`
+	InstructionType   string         `json:"instruction_type,omitempty"`
+	BuildStage        string         `json:"build_stage,omitempty"`
+	SourcePaths       []string       `json:"source_paths,omitempty"`
+	Destination       string         `json:"destination,omitempty"`
+	FromStage         string         `json:"from_stage,omitempty"`
+	BuildContext      string         `json:"build_context"`
+	DockerfileOutside bool           `json:"dockerfile_outside_context,omitempty"`
+	FilesInContext    int            `json:"files_in_context,omitempty"`
+	Paths             []PathEvidence `json:"paths,omitempty"`
+	IgnoreRules       []string       `json:"dockerignore_rules,omitempty"`
+	SecurityFindings  []string       `json:"security_findings,omitempty"`
+	ExitCode          int            `json:"exit_code,omitempty"`
+	ErrorExcerpt      string         `json:"error_excerpt,omitempty"`
+	Generated         bool           `json:"generated_dockerfile,omitempty"`
+	// SuggestedContext is the alternative build context that would contain the
+	// referenced path, when exactly one candidate exists.
+	SuggestedContext string `json:"suggested_context,omitempty"`
+}
+
+// PathStatus is the measured state of one referenced path.
+type PathStatus string
+
+const (
+	StatusPresent       PathStatus = "present"
+	StatusPresentDir    PathStatus = "present_directory"
+	StatusMissing       PathStatus = "missing"
+	StatusOutsideCtx    PathStatus = "outside_build_context"
+	StatusIgnored       PathStatus = "excluded_by_dockerignore"
+	StatusCaseMismatch  PathStatus = "case_mismatch"
+	StatusBrokenSymlink PathStatus = "broken_symlink"
+	StatusSymlinkEscape PathStatus = "symlink_escape"
+	StatusTraversal     PathStatus = "path_traversal"
+	StatusAbsolute      PathStatus = "absolute_path"
+)
+
+// PathEvidence is the result of checking one referenced source path.
+type PathEvidence struct {
+	Path       string     `json:"path"`
+	Resolved   string     `json:"resolved,omitempty"`
+	Status     PathStatus `json:"status"`
+	Detail     string     `json:"detail,omitempty"`
+	IgnoreRule string     `json:"ignore_rule,omitempty"`
+	ActualPath string     `json:"actual_path,omitempty"`
 }
 
 // Input is everything available at failure time.

@@ -1,0 +1,41 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.dockyard
+#1 transferring dockerfile: 164B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/alpine:3.20
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [2/4] WORKDIR /app
+#5 CACHED
+
+#6 [3/4] COPY frontend/package.json ./package.json
+#6 CACHED
+
+#7 [4/4] COPY frontend/ ./
+#7 ERROR: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::p14rpymqfdj1nfq3j1vf64kra: "/frontend": not found
+
+#8 [1/4] FROM docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+#8 resolve docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc done
+#8 CANCELED
+------
+ > [4/4] COPY frontend/ ./:
+------
+Dockerfile.dockyard:4
+--------------------
+   2 |     WORKDIR /app
+   3 |     COPY frontend/package.json ./package.json
+   4 | >>> COPY frontend/ ./
+   5 |     CMD ["cat", "package.json"]
+   6 |     
+--------------------
+ERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref tnl64xikzr95puvuf8jjjkbof::p14rpymqfdj1nfq3j1vf64kra: "/frontend": not found

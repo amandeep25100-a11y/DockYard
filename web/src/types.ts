@@ -77,6 +77,41 @@ export interface PreflightReport {
   generated_from?: string[];
 }
 
+export type PathStatus =
+  | "present" | "present_directory" | "missing" | "outside_build_context"
+  | "excluded_by_dockerignore" | "case_mismatch" | "broken_symlink"
+  | "symlink_escape" | "path_traversal" | "absolute_path";
+
+export interface PathEvidence {
+  path: string;
+  resolved?: string;
+  status: PathStatus;
+  detail?: string;
+  ignore_rule?: string;
+  actual_path?: string;
+}
+
+export interface BuildEvidence {
+  dockerfile_path?: string;
+  dockerfile_line?: number;
+  instruction?: string;
+  instruction_type?: string;
+  build_stage?: string;
+  source_paths?: string[];
+  destination?: string;
+  from_stage?: string;
+  build_context: string;
+  dockerfile_outside_context?: boolean;
+  files_in_context?: number;
+  paths?: PathEvidence[];
+  dockerignore_rules?: string[];
+  security_findings?: string[];
+  exit_code?: number;
+  error_excerpt?: string;
+  generated_dockerfile?: boolean;
+  suggested_context?: string;
+}
+
 export interface Diagnosis {
   code: string;
   category: string;
@@ -84,6 +119,16 @@ export interface Diagnosis {
   stage: string;
   summary: string;
   root_cause: string;
+  root_cause_code?: string;
+  confidence?: "verified" | "likely" | "possible" | "unknown";
+  confidence_reason?: string;
+  service?: string;
+  phase?: string;
+  repair_policy?: "automatic" | "approval" | "manual";
+  verification?: string;
+  next_action?: string;
+  alternatives?: string[];
+  investigation?: BuildEvidence;
   evidence: string[];
   log_lines: string[];
   retryable: boolean;

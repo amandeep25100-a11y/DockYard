@@ -277,6 +277,14 @@ func (w *Worker) buildOneService(ctx context.Context, run *buildRun, svc store.S
 		Logf: func(stream, line string) { logf(stream, "["+svc.Name+"] "+line) },
 	})
 	if err != nil {
+		// The build plane investigated the failure against the checkout. Record
+		// it so the deployment explains which service failed and why, instead of
+		// only reporting the first line of Docker's output.
+		if f := diagnose.UnwrapFailure(err); f != nil && f.Investigation != nil {
+			d := *f.Investigation
+			d.Service = svc.Name
+			w.persistDiagnosis(ctx, run.dep.ID, d, err)
+		}
 		return row, err
 	}
 	if res.Port > 0 {

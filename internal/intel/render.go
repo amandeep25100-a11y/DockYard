@@ -50,27 +50,29 @@ func (s Service) SystemPackages() []string {
 // RenderSingle returns the Dockerfile Dockyard uses for a single-service
 // repository. It is deterministic: identical input always produces identical
 // output, so a generated configuration can be reviewed and reproduced.
+// RenderSingle returns a Dockerfile whose COPY sources are relative to the
+// service directory, because that directory is the build context for a single
+// service. A generated Dockerfile that repeats the service directory
+// (`COPY frontend/package.json` while the context is already `frontend/`) asks
+// Docker for a path the context cannot contain. That mistake is what produced
+// `missing_source_file` for repositories whose app lives in a subdirectory.
 func RenderSingle(svc Service, port int) string {
 	if port <= 0 {
 		port = 8080
 	}
-	dir := svc.Path
 	var b strings.Builder
 	switch svc.Language {
 	case "node":
 		fmt.Fprintf(&b, "FROM node:22-alpine\n")
 		fmt.Fprintf(&b, "WORKDIR /app\n")
-		if dir != "" {
-			fmt.Fprintf(&b, "COPY %s/package.json ./package.json\n", dir)
-			if base := path.Base(svc.Lockfile); svc.Lockfile != "" {
-				fmt.Fprintf(&b, "COPY %s ./%s\n", svc.Lockfile, base)
-			}
-			fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
-			fmt.Fprintf(&b, "COPY %s/ ./\n", dir)
+		if base := path.Base(svc.Lockfile); svc.Lockfile != "" {
+			fmt.Fprintf(&b, "COPY package.json ./package.json\n")
+			fmt.Fprintf(&b, "COPY %s ./%s\n", base, base)
 		} else {
-			fmt.Fprintf(&b, "COPY . .\n")
-			fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
+			fmt.Fprintf(&b, "COPY package.json ./package.json\n")
 		}
+		fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
+		fmt.Fprintf(&b, "COPY ./ ./.\n")
 		if svc.BuildCmd != "" {
 			fmt.Fprintf(&b, "RUN %s\n", svc.BuildCmd)
 		}
@@ -87,14 +89,9 @@ func RenderSingle(svc Service, port int) string {
 			fmt.Fprintf(&b, "RUN apt-get update && apt-get install -y --no-install-recommends %s \\\n && rm -rf /var/lib/apt/lists/*\n", strings.Join(pkgs, " "))
 		}
 		fmt.Fprintf(&b, "WORKDIR /app\n")
-		if dir != "" {
-			fmt.Fprintf(&b, "COPY %s/requirements.txt ./requirements.txt\n", dir)
-			fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
-			fmt.Fprintf(&b, "COPY %s/ ./\n", dir)
-		} else {
-			fmt.Fprintf(&b, "COPY . .\n")
-			fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
-		}
+		fmt.Fprintf(&b, "COPY requirements.txt ./requirements.txt\n")
+		fmt.Fprintf(&b, "RUN %s\n", svc.InstallCmd)
+		fmt.Fprintf(&b, "COPY ./ ./.\n")
 		if svc.BuildCmd != "" {
 			fmt.Fprintf(&b, "RUN %s\n", svc.BuildCmd)
 		}
@@ -103,7 +100,7 @@ func RenderSingle(svc Service, port int) string {
 		fmt.Fprintf(&b, "HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=3 CMD python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%d%s', timeout=3).status < 400 else 1)\"\n", port, healthOrDefault(svc.HealthPath))
 		fmt.Fprintf(&b, "CMD [\"sh\",\"-c\",%q]\n", svc.StartCmd)
 	case "go":
-		fmt.Fprintf(&b, "FROM golang:1.23-alpine AS build\nWORKDIR /src\nCOPY . .\nRUN %s\n\n", svc.BuildCmd)
+		fmt.Fprintf(&b, "FROM golang:1.23-alpine AS build\nWORKDIR /src\nCOPY ./ ./.\nRUN %s\n\n", svc.BuildCmd)
 		fmt.Fprintf(&b, "FROM alpine:3.20\nRUN adduser -D -u 10001 app\nWORKDIR /app\nCOPY --from=build /app/server /app/server\nUSER app\n")
 		fmt.Fprintf(&b, "ENV PORT=%d\nEXPOSE %d\n", port, port)
 		fmt.Fprintf(&b, "CMD [%q]\n", svc.StartCmd)
@@ -115,11 +112,7 @@ func RenderSingle(svc Service, port int) string {
 		// restrictions: nginx needs a writable cache directory and needs root only
 		// to chown it, which is exactly what a deployment candidate does not get.
 		fmt.Fprintf(&b, "FROM nginx:1.27-alpine\n")
-		if dir != "" {
-			fmt.Fprintf(&b, "COPY %s/ /usr/share/nginx/html/\n", dir)
-		} else {
-			fmt.Fprintf(&b, "COPY . /usr/share/nginx/html/\n")
-		}
+		fmt.Fprintf(&b, "COPY ./ /usr/share/nginx/html/\n")
 		b.WriteString("RUN printf '%s\\n'")
 		for _, line := range staticNginxConfig {
 			fmt.Fprintf(&b, " '%s'", line)

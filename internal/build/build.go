@@ -27,6 +27,7 @@ import (
 	"github.com/dockyard/dockyard/internal/diagnose"
 	"github.com/dockyard/dockyard/internal/docker"
 	"github.com/dockyard/dockyard/internal/intel"
+	"github.com/dockyard/dockyard/internal/investigate"
 	"github.com/dockyard/dockyard/internal/store"
 )
 
@@ -169,6 +170,14 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 	if logf == nil {
 		logf = func(string, string) {}
 	}
+	// Keep the tail of the output in memory so a failure can be investigated
+	// against the checkout that is still on disk.
+	ring := newLogRing(400)
+	stream := logf
+	logf = func(s, line string) {
+		ring.add(line)
+		stream(s, line)
+	}
 	if b.Root == "" {
 		b.Root = os.TempDir()
 	}
@@ -211,7 +220,14 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	// ---- repository inspection ----
-	rep, err := intel.Analyze(repoDir, req.BuildConfig)
+	// An approved build root narrows the context to a directory that was proven
+	// to contain the files the build needs.
+	analysisRoot, err := analysisDir(repoDir, req.BuildConfig)
+	if err != nil {
+		return nil, &diagnose.Failure{Code: diagnose.CodeBuildContextInvalid, Stage: "inspect",
+			Message: "the configured build root is outside the checkout", Err: err}
+	}
+	rep, err := intel.Analyze(analysisRoot, req.BuildConfig)
 	if err != nil {
 		return nil, &diagnose.Failure{Code: diagnose.CodeBuildContextInvalid, Stage: "inspect",
 			Message: "the repository could not be inspected", Err: err}
@@ -227,7 +243,7 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 
-	plan, err := rep.Plan(repoDir, req.BuildConfig)
+	plan, err := rep.Plan(analysisRoot, req.BuildConfig)
 	if err != nil {
 		// Name the failure precisely: a wrong Dockerfile path is a different
 		// problem from a repository that has no build definition at all.
@@ -249,13 +265,10 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	dockerfile := plan.DockerfileAt
-	if !plan.Generated {
-		// The Dockerfile path is resolved inside the checkout. docker build runs
-		// from the workspace directory, so leaving it relative would look for
-		// the file outside the cloned repository.
-		dockerfile = resolveDockerfilePath(plan.ContextDir, plan.Dockerfile)
-	}
 	if plan.Generated {
+		// Generated configuration is written into the build workspace, never
+		// into the checkout.
+		dockerfile = filepath.Join(workDir, "Dockerfile.dockyard")
 		if err := os.WriteFile(dockerfile, []byte(plan.Body), 0o644); err != nil {
 			return nil, &diagnose.Failure{Code: diagnose.CodeBuildContextInvalid, Stage: "preflight",
 				Message: "the generated configuration could not be written", Err: err}
@@ -274,15 +287,27 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 			return nil, fmt.Errorf("state transition refused: %w", err)
 		}
 	}
+	if err := applyIgnoreExceptions(plan.ContextDir, req.BuildConfig.DockerignoreExceptions, logf); err != nil {
+		return nil, &diagnose.Failure{Code: diagnose.CodeBuildContextInvalid, Stage: "preflight",
+			Message: "the approved .dockerignore exception could not be applied", Err: err}
+	}
 
 	if err := b.dockerBuild(ctx, workDir, plan.ContextDir, dockerfile, req.ImageTag, req.DeploymentID, logf); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, &diagnose.Failure{Code: diagnose.CodeBuildTimeout, Stage: "build",
 				Message: fmt.Sprintf("the build exceeded the configured timeout (%s) and was terminated", b.Timeout)}
 		}
-		// The code is left empty on purpose: the diagnosis engine classifies the
-		// failure from the build output the worker already captured.
-		return nil, &diagnose.Failure{Stage: "build", Message: "docker build failed", Err: err}
+		// Investigate while the checkout still exists: the failure is explained
+		// from the repository, not from the log alone.
+		inv := investigate.Run(investigate.Options{
+			RepoRoot:      repoDir,
+			ContextRel:    displayPath(repoDir, plan.ContextDir),
+			DockerfileRel: displayPath(repoDir, dockerfile),
+			Generated:     plan.Generated,
+			KnownRoots:    serviceRoots(rep),
+			Logs:          ring.lines(),
+		})
+		return nil, &diagnose.Failure{Stage: "build", Message: "docker build failed", Err: err, Investigation: inv}
 	}
 
 	res := &Result{
@@ -306,6 +331,90 @@ func (b *Builder) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	logf("system", fmt.Sprintf("build succeeded in %.1fs", res.Duration.Seconds()))
 	return res, nil
+}
+
+// applyIgnoreExceptions appends operator-approved `!pattern` lines to the build
+// context's .dockerignore. It writes to the checkout of the build workspace, so
+// the repository is never modified.
+func applyIgnoreExceptions(contextDir string, exceptions []string, logf func(string, string)) error {
+	if len(exceptions) == 0 {
+		return nil
+	}
+	name := filepath.Join(contextDir, ".dockerignore")
+	body := ""
+	if existing, err := os.ReadFile(name); err == nil {
+		body = string(existing)
+	}
+	applied := 0
+	for _, line := range exceptions {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "!") || len(line) > 200 {
+			continue
+		}
+		body = strings.TrimRight(body, "\n")
+		if body != "" {
+			body += "\n"
+		}
+		body += line + "\n"
+		applied++
+		logf("system", "dockerignore> approved exception "+line)
+	}
+	if applied == 0 {
+		return nil
+	}
+	return os.WriteFile(name, []byte(body), 0o644)
+}
+
+// analysisDir returns the directory inspection starts from. A configured build
+// root is validated inside the checkout before it is used.
+func analysisDir(repoDir string, bc store.BuildConfig) (string, error) {
+	if strings.TrimSpace(bc.BuildRoot) == "" {
+		return repoDir, nil
+	}
+	return resolveInside(repoDir, bc.BuildRoot)
+}
+
+// serviceRoots lists the directories that could be a correct build context.
+func serviceRoots(rep *intel.Report) []string {
+	out := []string{}
+	if rep == nil {
+		return out
+	}
+	for _, svc := range rep.Services {
+		if svc.Path != "" {
+			out = append(out, svc.Path)
+		}
+	}
+	if rep.BuildRoot != "" {
+		out = append(out, rep.BuildRoot)
+	}
+	return out
+}
+
+// logRing keeps the tail of a build's output in memory.
+type logRing struct {
+	mu  sync.Mutex
+	buf []string
+	max int
+}
+
+func newLogRing(max int) *logRing { return &logRing{max: max} }
+
+func (r *logRing) add(line string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, line)
+	if len(r.buf) > r.max {
+		r.buf = r.buf[len(r.buf)-r.max:]
+	}
+}
+
+func (r *logRing) lines() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.buf))
+	copy(out, r.buf)
+	return out
 }
 
 func logInspection(logf func(string, string), rep *intel.Report) {

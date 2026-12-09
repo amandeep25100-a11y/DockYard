@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { clock, timeAgo } from "../format";
-import type { Event, Intelligence } from "../types";
+import type { BuildEvidence, Event, Intelligence } from "../types";
 import { Button, Card, Empty, Note, Tag, useToast } from "../ui";
 
 const SEVERITY_TONE: Record<string, string> = {
@@ -92,25 +92,42 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
       </Card>
 
       {latest ? (
-        <Card title="Failure diagnosis" subtitle="Classified from actual evidence, not from a generic error string">
+          <Card title="Failure diagnosis" subtitle="Classified from the repository and the real build output">
           <dl className="kv">
             <div><dt>What failed</dt><dd>{latest.summary}</dd></div>
-            <div><dt>Where</dt><dd className="mono">{latest.stage}</dd></div>
-            <div><dt>Failure code</dt><dd className="mono">{latest.code}</dd></div>
+            <div><dt>Symptom</dt><dd className="mono">{latest.code}</dd></div>
+            {latest.root_cause_code ? <div><dt>Root cause</dt><dd className="mono">{latest.root_cause_code}</dd></div> : null}
+            <div><dt>Explanation</dt><dd>{latest.root_cause}</dd></div>
+            <div><dt>Phase</dt><dd className="mono">{latest.phase || latest.stage}</dd></div>
+            <div><dt>Affected service</dt><dd className="mono">{latest.service || "the application image"}</dd></div>
             <div><dt>Category</dt><dd><Tag>{latest.category}</Tag></dd></div>
             <div><dt>Severity</dt><dd><Tag tone={SEVERITY_TONE[latest.severity] ?? "muted"}>{latest.severity}</Tag></dd></div>
-            <div><dt>Root cause</dt><dd>{latest.root_cause}</dd></div>
-            <div>
-              <dt>Automatic repair</dt>
-              <dd>
-                {data.remediations.some((r) => r.issue_id === latest.code || r.status === "verified")
-                  ? "A repair rule applies to this failure — see the remediation history."
-                  : "No safe automatic repair exists for this failure."}
-              </dd>
-            </div>
+            {latest.confidence ? (
+              <div>
+                <dt>Confidence</dt>
+                <dd>
+                  <Tag tone={latest.confidence === "verified" ? "ok" : latest.confidence === "unknown" ? "muted" : "warn"}>
+                    {latest.confidence}
+                  </Tag>
+                  {latest.confidence_reason ? <span className="cell-sub">{latest.confidence_reason}</span> : null}
+                </dd>
+              </div>
+            ) : null}
+            {latest.repair_policy ? (
+              <div>
+                <dt>Repair</dt>
+                <dd>
+                  <Tag tone={latest.repair_policy === "automatic" ? "busy" : latest.repair_policy === "approval" ? "warn" : "muted"}>
+                    {latest.repair_policy}
+                  </Tag>
+                  {latest.verification ? <span className="cell-sub">{latest.verification}</span> : null}
+                </dd>
+              </div>
+            ) : null}
             {latest.detected_port ? <div><dt>Detected port</dt><dd className="mono">{latest.detected_port}</dd></div> : null}
             {latest.exit_code !== undefined ? <div><dt>Exit code</dt><dd className="mono">{latest.exit_code}</dd></div> : null}
           </dl>
+          {latest.investigation ? <EvidencePanel evidence={latest.investigation} /> : null}
           {latest.evidence.length > 0 ? (
             <>
               <h3 className="subhead">Evidence</h3>
@@ -123,6 +140,17 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
             <>
               <h3 className="subhead">Supporting log output</h3>
               <pre className="pre-block">{latest.log_lines.join("\n")}</pre>
+            </>
+          ) : null}
+          {latest.repair_policy === "manual" && latest.next_action ? (
+            <>
+              <h3 className="subhead">What to do next</h3>
+              <Note tone="warn">{latest.next_action}</Note>
+              {latest.alternatives && latest.alternatives.length > 0 ? (
+                <ul className="evidence">
+                  {latest.alternatives.map((a, i) => <li key={i}>{a}</li>)}
+                </ul>
+              ) : null}
             </>
           ) : null}
           {data.diagnoses.length > 1 ? (
@@ -240,6 +268,90 @@ export function IntelligencePanel({ deploymentId, events }: { deploymentId: stri
 }
 
 
+
+const PATH_TONE: Record<string, string> = {
+  present: "ok",
+  present_directory: "ok",
+  missing: "bad",
+  outside_build_context: "warn",
+  excluded_by_dockerignore: "warn",
+  case_mismatch: "warn",
+  path_traversal: "bad",
+  symlink_escape: "bad",
+  absolute_path: "bad",
+  broken_symlink: "warn",
+};
+
+// EvidencePanel shows what Dockyard measured about the build, not the whole log.
+function EvidencePanel({ evidence }: { evidence: BuildEvidence }) {
+  const paths = evidence.paths ?? [];
+  return (
+    <>
+      <h3 className="subhead">Build evidence</h3>
+      <dl className="kv">
+        <div><dt>Dockerfile</dt><dd className="mono">{evidence.dockerfile_path || "—"}{evidence.dockerfile_line ? `:${evidence.dockerfile_line}` : ""}</dd></div>
+        <div><dt>Instruction</dt><dd className="mono break">{evidence.instruction || "—"}</dd></div>
+        <div><dt>Build context</dt><dd className="mono">{evidence.build_context || "."}{evidence.files_in_context ? ` · ${evidence.files_in_context} files` : ""}</dd></div>
+        {evidence.from_stage ? <div><dt>Stage copy</dt><dd className="mono">--from={evidence.from_stage}</dd></div> : null}
+        {evidence.destination ? <div><dt>Destination</dt><dd className="mono">{evidence.destination}</dd></div> : null}
+        {evidence.dockerfile_outside_context ? (
+          <div><dt>Dockerfile location</dt><dd><Tag tone="warn">outside the build context</Tag></dd></div>
+        ) : null}
+        {evidence.generated_dockerfile ? (
+          <div><dt>Dockerfile owner</dt><dd><Tag tone="busy">generated by Dockyard</Tag></dd></div>
+        ) : null}
+      </dl>
+      {paths.length > 0 ? (
+        <>
+          <h3 className="subhead">Referenced paths</h3>
+          <div className="table-wrap">
+            <table className="table">
+              <caption className="sr-only">Paths the failing instruction references</caption>
+              <thead>
+                <tr><th scope="col">Path</th><th scope="col">Status</th><th scope="col">Detail</th></tr>
+              </thead>
+              <tbody>
+                {paths.map((p, i) => (
+                  <tr key={`${p.path}-${i}`}>
+                    <td className="mono break">{p.path}</td>
+                    <td><Tag tone={PATH_TONE[p.status] ?? "muted"}>{p.status.replace(/_/g, " ")}</Tag></td>
+                    <td>
+                      {p.detail || "—"}
+                      {p.actual_path ? <span className="cell-sub mono">found at {p.actual_path}</span> : null}
+                      {p.ignore_rule ? <span className="cell-sub mono">rule: {p.ignore_rule}</span> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : null}
+      {evidence.dockerignore_rules && evidence.dockerignore_rules.length > 0 ? (
+        <>
+          <h3 className="subhead">.dockerignore rules in the context</h3>
+          <ul className="evidence">
+            {evidence.dockerignore_rules.map((r, i) => <li key={i} className="mono">{r}</li>)}
+          </ul>
+        </>
+      ) : null}
+      {evidence.security_findings && evidence.security_findings.length > 0 ? (
+        <>
+          <h3 className="subhead">Security findings</h3>
+          <ul className="evidence">
+            {evidence.security_findings.map((s, i) => <li key={i}>{s}</li>)}
+          </ul>
+        </>
+      ) : null}
+      {evidence.error_excerpt ? (
+        <>
+          <h3 className="subhead">Build output excerpt</h3>
+          <pre className="pre-block">{evidence.error_excerpt}</pre>
+        </>
+      ) : null}
+    </>
+  );
+}
 
 function InspectionBody({ data }: { data: Intelligence }) {
   const rep = data.inspection;
