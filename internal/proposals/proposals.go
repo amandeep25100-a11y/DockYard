@@ -164,7 +164,10 @@ func Build(in Input) (Proposal, error) {
 		Result: json.RawMessage(`{}`),
 	}
 	p.ProposalHash = Hash(p)
-	if in.TTL > 0 {
+	if in.TTL != 0 {
+		// A non-positive TTL produces an already-overdue proposal. It is never
+		// produced by the worker, but it keeps the expiry rule testable without
+		// a fake clock.
 		at := time.Now().Add(in.TTL)
 		p.ExpiresAt = &at
 	}

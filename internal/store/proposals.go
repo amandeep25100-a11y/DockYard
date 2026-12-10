@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -80,6 +81,15 @@ func (s *Store) ProposalsForProject(ctx context.Context, projectID string, limit
 	return out, rows.Err()
 }
 
+// ProposalForRemediation returns the proposal an approval-required remediation
+// is decided by. The legacy remediation endpoint uses it as an adapter, so it
+// cannot decide anything on its own.
+func (s *Store) ProposalForRemediation(ctx context.Context, remediationID int64) (proposals.Proposal, error) {
+	return scanProposal(s.pool.QueryRow(ctx,
+		`SELECT `+proposalColumns+` FROM repair_proposals
+		 WHERE remediation_id=$1 ORDER BY created_at DESC LIMIT 1`, remediationID))
+}
+
 // ProposalsForDeployment lists the proposals of one deployment.
 func (s *Store) ProposalsForDeployment(ctx context.Context, deploymentID string) ([]proposals.Proposal, error) {
 	rows, err := s.pool.Query(ctx,
@@ -114,7 +124,8 @@ func (s *Store) DecideProposal(ctx context.Context, id string, to proposals.Stat
 			approved_by=CASE WHEN $2='approved' THEN NULLIF($3,'')::uuid ELSE approved_by END,
 			rejected_at=CASE WHEN $2='rejected' THEN now() ELSE rejected_at END,
 			rejected_by=CASE WHEN $2='rejected' THEN NULLIF($3,'')::uuid ELSE rejected_by END
-		WHERE id=$1::uuid AND status='pending_approval'
+		WHERE id=$1::uuid AND status='pending_approval' AND approval_required
+		  AND (expires_at IS NULL OR expires_at > now())
 		RETURNING `+proposalColumns, id, to, userID)
 	p, err := scanProposal(row)
 	if errors.Is(err, ErrNotFound) {
@@ -168,14 +179,49 @@ func (s *Store) SettleProposalsForDeployment(ctx context.Context, deploymentID s
 	return tag.RowsAffected(), nil
 }
 
-// ExpireProposals marks overdue pending proposals as expired. It is called by
-// the worker's maintenance loop, so an abandoned approval does not stay open.
+// ExpireProposals marks overdue pending proposals as expired, writes one audit
+// row per expiry and mirrors the decision onto the linked remediation history.
+// The statement is idempotent: a second run finds nothing to expire. It is
+// called by the worker's maintenance loop, so an abandoned approval does not
+// stay open.
 func (s *Store) ExpireProposals(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE repair_proposals SET status='expired'
-		WHERE status='pending_approval' AND expires_at IS NOT NULL AND expires_at < now()`)
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		WITH due AS (
+			UPDATE repair_proposals
+			   SET status='expired',
+			       result = result || jsonb_build_object('expired_at', now())
+			 WHERE status='pending_approval' AND expires_at IS NOT NULL AND expires_at < now()
+			RETURNING id, project_id, remediation_id, proposal_hash
+		), audited AS (
+			INSERT INTO audit_logs (org_id, action, target_type, target_id, metadata)
+			SELECT p.org_id, 'repair_proposal.expired', 'repair_proposal', d.id::text,
+			       jsonb_build_object('proposal_hash', d.proposal_hash, 'reason', 'ttl_elapsed')
+			  FROM due d JOIN projects p ON p.id=d.project_id
+			RETURNING 1
+		), synced AS (
+			UPDATE remediations r SET status='expired'
+			  FROM due d WHERE r.id=d.remediation_id AND r.status='proposed'
+			RETURNING 1
+		)
+		SELECT count(*) FROM due`).Scan(&n)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
+}
+
+// MarkRemediationDecision mirrors a proposal decision onto the remediation
+// history row. It only moves a row that is still 'proposed', so it can never
+// overwrite an automatic repair or a previous decision.
+func (s *Store) MarkRemediationDecision(ctx context.Context, remediationID int64, status, userID string) error {
+	if status != "applied" && status != "rejected" && status != "expired" {
+		return fmt.Errorf("invalid remediation decision %q", status)
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE remediations SET status=$2,
+			applied_at=CASE WHEN $2='applied' THEN COALESCE(applied_at, now()) ELSE applied_at END,
+			decided_by=COALESCE(NULLIF($3,'')::uuid, decided_by)
+		WHERE id=$1 AND status='proposed'`, remediationID, status, userID)
+	return err
 }

@@ -24,8 +24,24 @@ version. See [docs/REPAIR_PROPOSALS.md](docs/REPAIR_PROPOSALS.md).
   is now history only, so there is one decision surface.
 - Proposals expire through the worker's maintenance loop.
 
+### Changed
+
+- **Repair proposals are the only approval authority.** The legacy
+  `POST /api/deployments/{id}/remediations/{rid}/approve|reject` routes are
+  adapters: they resolve the remediation to its proposal and delegate, and they
+  answer `409 proposal_required` when no proposal is linked. They no longer
+  apply a change, update a remediation row or queue a deployment themselves.
+- **Expiry is enforced by the database clock.** `DecideProposal` requires
+  `expires_at > now()`, so an overdue proposal cannot become approved even if
+  the sweep has not run yet. The sweep is idempotent, writes an audit row per
+  expiry and mirrors `expired` onto the remediation history.
+- The intelligence payload no longer marks a remediation as approvable; the
+  proposal is the decision surface.
+
 ### Fixed
 
+- **A negative proposal TTL was silently ignored**, so an overdue proposal could
+  be created without an expiry. Any non-zero TTL now sets `expires_at`.
 - **A verified repair still said "manual intervention required"** on the failed
   deployment. The remediation now exposes the follow-up deployment that verified
   it, and a verified follow-up is reported as recovered.

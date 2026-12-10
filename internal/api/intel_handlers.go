@@ -2,9 +2,7 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/dockyard/dockyard/internal/diagnose"
@@ -97,7 +95,9 @@ func (s *Server) deploymentIntelligence(w http.ResponseWriter, r *http.Request) 
 			if view.EvidenceView == nil {
 				view.EvidenceView = []string{}
 			}
-			view.Approvable = row.Status == "proposed" && row.RequiresApproval
+			// Approvable is always false now: only a repair proposal may be
+			// approved, and this payload is the remediation history.
+			view.Approvable = false
 			out.Remediations = append(out.Remediations, view)
 		}
 	}
@@ -189,129 +189,34 @@ func recoveryFor(dep store.Deployment, rs []remediationView) recoveryView {
 	return recoveryView{Status: "none", Label: "Not started", Detail: "no recovery activity recorded"}
 }
 
-// approveRemediation applies a proposed repair to the project configuration and
-// queues a new deployment with it. The original deployment record is never
-// rewritten: approval produces a new attempt, which keeps history immutable.
+// approveRemediation is a deprecated adapter kept for API compatibility. It
+// does not decide anything: it resolves the remediation to its repair proposal
+// and delegates to the proposal state machine. Without a proposal the request is
+// refused, so this route can never bypass the approval authority.
 func (s *Server) approveRemediation(w http.ResponseWriter, r *http.Request) {
-	dep, orgID, ok := s.deployment(w, r)
+	dep, _, ok := s.deployment(w, r)
 	if !ok {
 		return
 	}
-	if _, _, err := s.requireWriter(r); err != nil {
-		forbidden(w, "forbidden", "read-only role cannot approve repairs")
+	prop, orgID, ok := s.legacyProposal(w, r, dep.ID, r.PathValue("rid"))
+	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("rid"), 10, 64)
-	if err != nil {
-		badRequest(w, "invalid_remediation", "remediation id must be a number")
-		return
-	}
-	row, err := s.St.Remediation(r.Context(), dep.ID, id)
-	if errors.Is(err, store.ErrNotFound) {
-		notFound(w, "remediation_not_found", "no such remediation for this deployment")
-		return
-	}
-	if err != nil {
-		serverErr(w, s.Log, "load remediation", err)
-		return
-	}
-	if row.Status != "proposed" {
-		conflict(w, "not_proposed", "this remediation is already "+row.Status)
-		return
-	}
-	if !row.RequiresApproval {
-		conflict(w, "no_approval_needed", "this repair does not require approval")
-		return
-	}
-	var proposal remediate.Proposal
-	var changes []remediate.Change
-	_ = json.Unmarshal(row.Changes, &changes)
-	proposal = remediate.Proposal{
-		Rule: row.Rule, IssueID: row.IssueID, Reason: row.Reason, Changes: changes,
-		Verification: row.Verification, Automated: row.Automated,
-		RequiresApproval: row.RequiresApproval, Dockerfile: row.GeneratedConfig,
-	}
-	allowed, _, why := remediate.Authorize(&proposal)
-	if !allowed {
-		forbidden(w, "repair_not_permitted", why)
-		return
-	}
-	project, err := s.St.ProjectForOrg(r.Context(), orgID, dep.ProjectID, s.Cfg.AppURL)
-	if err != nil {
-		notFound(w, "project_not_found", "project not found")
-		return
-	}
-	next := remediate.Apply(project.BuildConfig, changes, dep.BuildConfig.Port, dep.BuildConfig.HealthPath)
-	if err := validateBuildConfig(next); err != nil {
-		badRequest(w, "invalid_build_config", err.Error())
-		return
-	}
-	if err := s.St.UpdateProject(r.Context(), orgID, project.ID, project.Name, project.RepoBranch, next); err != nil {
-		serverErr(w, s.Log, "apply approved repair", err)
-		return
-	}
-	if err := s.St.UpdateRemediation(r.Context(), row.ID, "applied", "", next, userID(r)); err != nil {
-		serverErr(w, s.Log, "record approval", err)
-		return
-	}
-	newDep, err := s.St.CreateDeployment(r.Context(), store.CreateDeploymentInput{
-		Project: project, Trigger: "manual", Ref: dep.Ref, TriggeredBy: userID(r),
-		IdempotencyKey: "repair:" + strconv.FormatInt(row.ID, 10),
-		BuildConfig:    next,
-	})
-	if err != nil {
-		serverErr(w, s.Log, "queue repaired deployment", err)
-		return
-	}
-	// Verification belongs to the follow-on deployment: the repair is only
-	// verified if that deployment reaches RUNNING.
-	if err := s.St.SetRemediationFollowUp(r.Context(), row.ID, newDep.ID); err != nil {
-		serverErr(w, s.Log, "link repair to follow-up deployment", err)
-		return
-	}
-	s.St.Audit(r.Context(), orgID, userID(r), "deployment.remediation_approved", "deployment", dep.ID,
-		map[string]any{"remediation_id": row.ID, "rule": row.Rule, "new_deployment": newDep.Number}, clientIP(r))
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"approved": true, "remediation_id": row.ID, "deployment": newDep,
-	})
+	s.approveProposal(w, r, prop, orgID, true)
 }
 
-// rejectRemediation records an operator decision against a proposed repair. The
-// deployment stays failed and nothing is applied.
+// rejectRemediation is the deprecated counterpart: it delegates the decision to
+// the proposal and never updates the remediation row directly.
 func (s *Server) rejectRemediation(w http.ResponseWriter, r *http.Request) {
-	dep, orgID, ok := s.deployment(w, r)
+	dep, _, ok := s.deployment(w, r)
 	if !ok {
 		return
 	}
-	if _, _, err := s.requireWriter(r); err != nil {
-		forbidden(w, "forbidden", "read-only role cannot reject repairs")
+	prop, orgID, ok := s.legacyProposal(w, r, dep.ID, r.PathValue("rid"))
+	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("rid"), 10, 64)
-	if err != nil {
-		badRequest(w, "invalid_remediation", "remediation id must be a number")
-		return
-	}
-	row, err := s.St.Remediation(r.Context(), dep.ID, id)
-	if errors.Is(err, store.ErrNotFound) {
-		notFound(w, "remediation_not_found", "no such remediation for this deployment")
-		return
-	}
-	if err != nil {
-		serverErr(w, s.Log, "load remediation", err)
-		return
-	}
-	if row.Status != "proposed" {
-		conflict(w, "not_proposed", "this remediation is already "+row.Status)
-		return
-	}
-	if err := s.St.UpdateRemediation(r.Context(), row.ID, "rejected", "", nil, userID(r)); err != nil {
-		serverErr(w, s.Log, "reject remediation", err)
-		return
-	}
-	s.St.Audit(r.Context(), orgID, userID(r), "deployment.remediation_rejected", "deployment", dep.ID,
-		map[string]any{"remediation_id": row.ID, "rule": row.Rule}, clientIP(r))
-	writeJSON(w, http.StatusOK, map[string]any{"rejected": true, "remediation_id": row.ID})
+	s.rejectProposal(w, r, prop, orgID, true)
 }
 
 // intelligenceMetrics reports DIR activity aggregated from stored rows. Windowed
