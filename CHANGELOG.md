@@ -3,6 +3,35 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — production installation
+
+Dockyard can now be installed as containers, without a Go or Bun toolchain on
+the host. See [docs/PRODUCTION_INSTALLATION.md](docs/PRODUCTION_INSTALLATION.md).
+
+### Added
+
+- `deploy/compose.production.yml`: API, worker, edge proxy and PostgreSQL in one
+  separate Compose project. Restart policies, health checks, bounded JSON logs,
+  memory limits, loopback-only database, named `pgdata` and `build` volumes.
+- `deploy/Dockerfile`: one image with the three Go binaries and the embedded
+  dashboard. The dashboard is built with Bun in its own stage.
+- `deploy/.env.production.example` and `deploy/generate-secrets.sh`, so an
+  install has no default password and no implicit key.
+- `GET /api/health/live` reports liveness only; `GET /api/health/ready` is the
+  readiness alias that also checks PostgreSQL and Docker. `/api/health` is
+  unchanged.
+- `.dockerignore`, so host secrets and the local `.env` never enter a build
+  context.
+- [docs/UPGRADING.md](docs/UPGRADING.md).
+
+### Verified
+
+- The image builds, the four services become healthy, first-run registration
+  creates an administrator and closes registration, secrets are stored as
+  ciphertext and are not returned by the API, and a deployment runs through the
+  containerised worker. Details and the unverified items are in
+  [docs/PRODUCTION_INSTALLATION.md](docs/PRODUCTION_INSTALLATION.md).
+
 ## [Unreleased] — immutable repair proposals
 
 An approval now names exactly one change, made against exactly one configuration

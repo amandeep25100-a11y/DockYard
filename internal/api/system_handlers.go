@@ -40,6 +40,16 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, status)
 }
 
+// liveness reports that the API process can answer. It deliberately does not
+// touch PostgreSQL or Docker: a dependency outage must not make an orchestrator
+// restart a healthy process.
+func (s *Server) liveness(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"uptime_seconds": int(time.Since(s.started).Seconds()),
+	})
+}
+
 func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	count, _ := s.St.UserCount(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{

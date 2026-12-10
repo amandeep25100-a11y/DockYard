@@ -1,0 +1,121 @@
+# Production deployment for Dockyard.
+#
+#   cd deploy
+#   cp .env.production.example .env      # edit it
+#   ./generate-secrets.sh                # writes secrets/encryption.key
+#   docker compose -f compose.production.yml up -d --build
+#
+# Differences from the development docker-compose.yml:
+#   - API, worker and proxy run from one built image, not host binaries.
+#   - PostgreSQL has no default password and is published on loopback only.
+#   - Every long-running service has a restart policy, a health check, bounded
+#     log files and a memory limit.
+#   - Persistent state lives in named volumes, not in the checkout.
+#
+# Networking: Dockyard's edge proxy dials the published port of each application
+# container on 127.0.0.1. The services therefore use host networking; a bridge
+# network would make 127.0.0.1 the container itself. PostgreSQL keeps a loopback
+# port binding, which is reachable because the services share the host loopback.
+
+name: dockyard
+
+x-dockyard: &dockyard
+  image: dockyard/dockyard:${DOCKYARD_VERSION:-local}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      VERSION: ${DOCKYARD_VERSION:-local}
+  restart: unless-stopped
+  env_file:
+    - .env
+  network_mode: host
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in deploy/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-dockyard}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Loopback only: the database is never reachable from the network.
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api:
+    <<: *dockyard
+    command: ["/usr/local/bin/dockyard-api"]
+    volumes:
+      - ./secrets:/run/dockyard/secrets:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Liveness: the process answers. Readiness is GET /api/health, which also
+      # checks PostgreSQL and Docker; probe that separately from your monitor.
+      test: ["CMD-SHELL", "wget -qO- http://$${DOCKYARD_API_ADDR}/api/health/live >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    mem_limit: 512m
+
+  worker:
+    <<: *dockyard
+    command: ["/usr/local/bin/dockyard-worker"]
+    volumes:
+      - ./secrets:/run/dockyard/secrets:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - build:/var/lib/dockyard/build
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pidof dockyard-worker >/dev/null"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    mem_limit: 1g
+
+  proxy:
+    <<: *dockyard
+    command: ["/usr/local/bin/dockyard-proxy"]
+    volumes:
+      - ./secrets:/run/dockyard/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z $${DOCKYARD_PROXY_ADDR%:*} $${DOCKYARD_PROXY_ADDR##*:}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    mem_limit: 256m
+
+volumes:
+  pgdata:
+  build:

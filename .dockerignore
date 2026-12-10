@@ -1,0 +1,14 @@
+# Local secrets and state must never enter the build context.
+/.env
+/secrets/
+/.run/
+/bin/
+/.toolchain/
+/web/node_modules/
+/node_modules/
+/examples/*/.git/
+**/.git/
+# The dashboard is built in its own stage from web/.
+/internal/api/static/
+/deploy/secrets/
+/deploy/.env

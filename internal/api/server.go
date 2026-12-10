@@ -72,6 +72,11 @@ func (s *Server) routes() {
 
 	// Public
 	m.HandleFunc("GET /api/health", s.health)
+	// Liveness answers for the process only. Readiness (the alias /api/health)
+	// also checks PostgreSQL and Docker, so an operator or an external probe can
+	// tell "the API is up" from "the platform can serve requests".
+	m.HandleFunc("GET /api/health/live", s.liveness)
+	m.HandleFunc("GET /api/health/ready", s.health)
 	m.HandleFunc("GET /api/meta", s.meta)
 	m.HandleFunc("POST /api/auth/register", s.register)
 	m.HandleFunc("POST /api/auth/login", s.login)

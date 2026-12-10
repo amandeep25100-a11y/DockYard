@@ -24,3 +24,7 @@ coverage.html
 .idea/
 .vscode/
 *.swp
+
+# Production install state
+/deploy/.env
+/deploy/secrets/
