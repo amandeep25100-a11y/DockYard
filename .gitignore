@@ -28,3 +28,6 @@ coverage.html
 # Production install state
 /deploy/.env
 /deploy/secrets/
+
+# Local backups
+/backups/

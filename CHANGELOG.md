@@ -3,6 +3,21 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — backup and restore
+
+### Added
+
+- `scripts/backup.sh`: streams a custom-format `pg_dump` from the database
+  container, verifies it with `pg_restore --list`, and writes a checksum and a
+  manifest with row counts. The master key is deliberately not included.
+- `scripts/restore.sh`: verifies the checksum, refuses an existing target and
+  the live database unless `--in-place` is explicit, restores in one
+  transaction, then prints the restored row counts.
+- `TestRestoredSecretsDecrypt` (integration, opt-in) proves that ciphertext in a
+  restored database decrypts with the operator's key and fails with another key.
+- [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) with the verified
+  results and the limitations (no volume backup, no scheduling or retention).
+
 ## [Unreleased] — production installation
 
 Dockyard can now be installed as containers, without a Go or Bun toolchain on
