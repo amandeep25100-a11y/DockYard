@@ -3,6 +3,36 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — managed persistent volumes
+
+Applications can now keep data across redeployment, rollback and restarts.
+See [docs/PERSISTENT_STORAGE.md](docs/PERSISTENT_STORAGE.md).
+
+### Added
+
+- Migration `0010`: `managed_volumes` and `platform_settings` (the stable
+  installation identity used as an ownership label).
+- `internal/storage`: volume name and mount-path rules, Docker name generation,
+  and the ownership label names. The API and the worker share these rules.
+- Docker client volume operations: create, inspect, remove and list by label.
+- `GET/POST /api/projects/{id}/volumes`, `GET/DELETE /api/volumes/{id}`,
+  `POST /api/volumes/{id}/attach` and `/detach`. Deletion needs the volume name
+  as confirmation and is refused while a service mounts it.
+- Volume mounts in `BuildConfig`, so they are versioned with the service and
+  snapshotted into every deployment (a rollback reconnects the same volume).
+- The worker resolves mounts before container creation and refuses a volume whose
+  Docker labels do not name this installation, project and row. A missing volume
+  fails the deployment instead of creating an empty one.
+- A **Storage** tab on the project page: volumes, mounts, attachment state,
+  create, attach, detach and confirmed delete. No fabricated size.
+
+### Safety
+
+- A second read-write mount of one volume is refused; read-only sharing is
+  allowed.
+- Host bind mounts, traversal paths and reserved paths are refused.
+- Deleting a project keeps its volumes.
+
 ## [Unreleased] — backup and restore
 
 ### Added

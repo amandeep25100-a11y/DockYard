@@ -288,6 +288,12 @@ func (w *Worker) deployOnce(ctx context.Context, deploymentID string, attempt in
 		},
 		StopTimeout: int(w.cfg.StopGracePeriod.Seconds()),
 	}
+	binds, err := w.volumeBinds(ctx, project.ID, dep.BuildConfig)
+	if err != nil {
+		w.fail(ctx, dep.ID, "volume mount failed: "+err.Error())
+		return err
+	}
+	spec.HostConfig.Binds = binds
 	dockerID, err := w.dk.CreateContainer(ctx, spec)
 	if err != nil {
 		w.fail(ctx, dep.ID, "container create failed: "+err.Error())

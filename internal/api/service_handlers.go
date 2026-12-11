@@ -200,6 +200,10 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	if body.BuildConfig != nil {
 		svc.BuildConfig = *body.BuildConfig
 	}
+	if err := s.validateVolumeMounts(r.Context(), p.ID, "", svc.BuildConfig.Volumes); err != nil {
+		badRequest(w, "invalid_volume_mount", err.Error())
+		return
+	}
 	created, err := s.St.CreateService(r.Context(), svc)
 	if err != nil {
 		conflict(w, "service_exists", err.Error())
@@ -273,6 +277,12 @@ func (s *Server) patchService(w http.ResponseWriter, r *http.Request) {
 	if body.DesiredState != nil && *body.DesiredState != "running" && *body.DesiredState != "stopped" {
 		badRequest(w, "invalid_desired_state", "desired_state must be running or stopped")
 		return
+	}
+	if body.BuildConfig != nil {
+		if err := s.validateVolumeMounts(r.Context(), svc.ProjectID, svc.ID, body.BuildConfig.Volumes); err != nil {
+			badRequest(w, "invalid_volume_mount", err.Error())
+			return
+		}
 	}
 	updated, err := s.St.UpdateService(r.Context(), orgID, svc.ID, store.ServicePatch{
 		Name: body.Name, Type: body.Type, Image: body.Image, BuildRoot: body.BuildRoot,

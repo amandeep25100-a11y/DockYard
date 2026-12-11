@@ -614,3 +614,29 @@ export interface Meta {
   tls: boolean;
   tls_note: string;
 }
+
+export type VolumeAttachment = {
+  service_id: string;
+  service_name: string;
+  mount_path: string;
+  read_only: boolean;
+  live: boolean;
+};
+
+export type ManagedVolume = {
+  id: string;
+  project_id: string;
+  service_id?: string;
+  name: string;
+  docker_name: string;
+  description: string;
+  status: string;
+  created_at: string;
+  last_attached_at?: string;
+  last_backup_at?: string;
+  attachments: VolumeAttachment[];
+  attached: boolean;
+  live: boolean;
+  usage_available: boolean;
+  usage_note: string;
+};

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dockyard/dockyard/internal/storage"
 	"github.com/dockyard/dockyard/internal/store"
 )
 
@@ -67,6 +68,19 @@ func validateBuildConfig(bc store.BuildConfig) error {
 		if strings.HasPrefix(bc.BuildRoot, "/") || strings.Contains(bc.BuildRoot, "..") {
 			return fmt.Errorf("build_root must be a relative path inside the repository")
 		}
+	}
+	if len(bc.Volumes) > 10 {
+		return fmt.Errorf("a service can mount at most 10 volumes")
+	}
+	mounts := make([]storage.Mount, 0, len(bc.Volumes))
+	for _, m := range bc.Volumes {
+		if m.VolumeID == "" {
+			return fmt.Errorf("every volume mount needs a volume_id")
+		}
+		mounts = append(mounts, storage.Mount{VolumeID: m.VolumeID, MountPath: m.MountPath, ReadOnly: m.ReadOnly})
+	}
+	if err := storage.ValidateMounts(mounts); err != nil {
+		return err
 	}
 	if len(bc.DockerignoreExceptions) > 10 {
 		return fmt.Errorf("too many dockerignore exceptions")

@@ -410,6 +410,72 @@ func (c *Client) RemoveNetwork(ctx context.Context, name string) error {
 	return err
 }
 
+// ---- volumes ----
+
+// VolumeInfo is the subset of the Docker volume object Dockyard uses.
+type VolumeInfo struct {
+	Name       string            `json:"Name"`
+	Driver     string            `json:"Driver"`
+	Mountpoint string            `json:"Mountpoint"`
+	Scope      string            `json:"Scope"`
+	Labels     map[string]string `json:"Labels"`
+	CreatedAt  string            `json:"CreatedAt"`
+}
+
+// CreateVolume creates a named volume with ownership labels. An existing volume
+// with the same name is an error: Dockyard never adopts a volume it did not
+// label, so a name collision must be resolved by a person.
+func (c *Client) CreateVolume(ctx context.Context, name string, labels map[string]string) (*VolumeInfo, error) {
+	body := map[string]any{"Name": name}
+	if len(labels) > 0 {
+		body["Labels"] = labels
+	}
+	var out VolumeInfo
+	if err := c.do(ctx, http.MethodPost, "/volumes/create", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) InspectVolume(ctx context.Context, name string) (*VolumeInfo, error) {
+	var out VolumeInfo
+	if err := c.do(ctx, http.MethodGet, "/volumes/"+url.PathEscape(name), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveVolume removes a named volume. A volume that is still attached to a
+// container is refused by Docker unless force is set; Dockyard never forces.
+func (c *Client) RemoveVolume(ctx context.Context, name string, force bool) error {
+	q := url.Values{}
+	if force {
+		q.Set("force", "1")
+	}
+	err := c.do(ctx, http.MethodDelete, "/volumes/"+url.PathEscape(name)+"?"+q.Encode(), nil, nil)
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// ListVolumes lists volumes matching every given label.
+func (c *Client) ListVolumes(ctx context.Context, labels map[string]string) ([]VolumeInfo, error) {
+	filters := map[string][]string{}
+	for k, v := range labels {
+		filters[k] = []string{v}
+	}
+	raw, _ := json.Marshal(filters)
+	q := url.Values{"filters": {string(raw)}}
+	var out struct {
+		Volumes []VolumeInfo `json:"Volumes"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/volumes?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Volumes, nil
+}
+
 // ConnectNetwork attaches an existing container to a network with aliases.
 func (c *Client) ConnectNetwork(ctx context.Context, network, containerID string, aliases []string) error {
 	body := map[string]any{"Container": containerID, "EndpointConfig": map[string]any{"Aliases": aliases}}

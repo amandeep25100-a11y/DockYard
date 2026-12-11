@@ -8,9 +8,10 @@ import {
   bytes, clock, digest, duration, ms, number, pct, repoLabel, shortSha, timeAgo,
 } from "../format";
 import { navigate } from "../router";
+import type { ManagedVolume } from "../types";
 import { Button, Card, CopyButton, Empty, ErrorNote, Field, Note, PageHeader, Sparkline, StateBadge, Tag, TrafficBars, Unavailable, useToast } from "../ui";
 
-type Tab = "services" | "deployments" | "logs" | "intelligence" | "env" | "config";
+type Tab = "services" | "deployments" | "logs" | "intelligence" | "env" | "config" | "storage";
 
 function hashDeployment(): string | undefined {
   const query = window.location.hash.split("?")[1] ?? "";
@@ -173,7 +174,7 @@ export function ProjectPage({ id }: { id: string }) {
       </Card>
 
       <div className="tabs" role="tablist" aria-label="Project sections">
-        {(["services", "deployments", "logs", "intelligence", "env", "config"] as Tab[]).map((t) => (
+        {(["services", "deployments", "logs", "intelligence", "env", "config", "storage"] as Tab[]).map((t) => (
           <button
             key={t}
             role="tab"
@@ -183,7 +184,7 @@ export function ProjectPage({ id }: { id: string }) {
             className={`tab ${tab === t ? "tab-on" : ""}`}
             onClick={() => setTab(t)}
           >
-            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : t === "intelligence" ? "Intelligence" : t === "services" ? "Services" : "Deployments"}
+            {t === "env" ? "Environment" : t === "config" ? "Configuration" : t === "logs" ? "Logs" : t === "intelligence" ? "Intelligence" : t === "services" ? "Services" : t === "storage" ? "Storage" : "Deployments"}
           </button>
         ))}
       </div>
@@ -270,6 +271,8 @@ export function ProjectPage({ id }: { id: string }) {
         {tab === "env" ? <EnvPanel projectID={id} /> : null}
 
         {tab === "config" ? <ConfigurationPanel detail={detail} /> : null}
+
+        {tab === "storage" ? <StoragePanel projectID={id} /> : null}
       </div>
     </>
   );
@@ -597,5 +600,210 @@ function ServicesPanel({ projectID }: { projectID: string }) {
         )}
       </Card>
     </>
+  );
+}
+
+
+// StoragePanel manages project-scoped Docker named volumes. It never shows a
+// size: Docker does not report one, so the panel says so instead of guessing.
+function StoragePanel({ projectID }: { projectID: string }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const volumes = useQuery({
+    queryKey: ["volumes", projectID],
+    queryFn: () => api.volumes(projectID),
+    refetchInterval: 8000,
+  });
+  const services = useQuery({
+    queryKey: ["services", projectID],
+    queryFn: () => api.services(projectID),
+  });
+
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["volumes", projectID] });
+    void qc.invalidateQueries({ queryKey: ["services", projectID] });
+  };
+  const create = useMutation({
+    mutationFn: () => api.createVolume(projectID, { name, description }),
+    onSuccess: (v) => {
+      toast(`Volume ${v.name} created.`, "ok");
+      setName("");
+      setDescription("");
+      refresh();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Create failed", "bad"),
+  });
+  const remove = useMutation({
+    mutationFn: (v: { id: string; name: string }) => api.deleteVolume(v.id, v.name),
+    onSuccess: () => {
+      toast("Volume deleted.", "ok");
+      refresh();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Delete failed", "bad"),
+  });
+  const detach = useMutation({
+    mutationFn: (a: { id: string; serviceId: string }) => api.detachVolume(a.id, a.serviceId),
+    onSuccess: () => {
+      toast("Mount removed. The next deployment will not mount it.", "ok");
+      refresh();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Detach failed", "bad"),
+  });
+
+  const rows = volumes.data?.volumes ?? [];
+  const svcRows = services.data?.services ?? [];
+
+  return (
+    <>
+      <Card
+        title="Persistent volumes"
+        subtitle="Docker named volumes owned by this project. Data survives redeployment, rollback and restarts."
+      >
+        {volumes.isError ? <ErrorNote error={volumes.error} /> : null}
+        {volumes.isLoading ? <div className="skeleton" aria-hidden="true" /> : rows.length === 0 ? (
+          <Empty>No managed volumes yet. Create one, then attach it to a service at a container path.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <caption className="sr-only">Managed volumes</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Volume</th>
+                  <th scope="col">Mount</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Created</th>
+                  <th scope="col">Backup</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((v) => (
+                  <tr key={v.id}>
+                    <td>
+                      <span className="mono">{v.name}</span>
+                      {v.description ? <p className="hint">{v.description}</p> : null}
+                      <p className="hint mono">{v.docker_name}</p>
+                    </td>
+                    <td>
+                      {v.attachments.length === 0 ? <span className="muted">not attached</span> : (
+                        <div>
+                          {v.attachments.map((a) => (
+                            <div key={a.service_id} className="svc-row">
+                              <span className="mono">{a.service_name}:{a.mount_path}</span>
+                              {a.read_only ? <Tag tone="muted">read-only</Tag> : null}
+                              {a.live ? <Tag tone="ok">live</Tag> : <Tag tone="muted">next deploy</Tag>}
+                              <Button
+                                className="btn-xs"
+                                loading={detach.isPending}
+                                onClick={() => detach.mutate({ id: v.id, serviceId: a.service_id })}
+                              >
+                                Detach
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td><Tag tone={v.status === "active" ? "ok" : "muted"}>{v.status}</Tag></td>
+                    <td title={clock(v.created_at)}>{timeAgo(v.created_at)}</td>
+                    <td>
+                      {v.last_backup_at
+                        ? <span title={clock(v.last_backup_at)}>{timeAgo(v.last_backup_at)}</span>
+                        : <span className="muted">none recorded</span>}
+                    </td>
+                    <td>
+                      <Button
+                        variant="danger"
+                        className="btn-xs"
+                        loading={remove.isPending}
+                        onClick={() => {
+                          if (v.attached) {
+                            toast("Detach the volume from every service first.", "bad");
+                            return;
+                          }
+                          if (window.confirm(`Delete volume ${v.name}? Its data is removed and cannot be recovered.`)) {
+                            remove.mutate({ id: v.id, name: v.name });
+                          }
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="hint">
+          Size is not shown: Docker does not report the size of a volume. Measure it on the host if you need it.
+        </p>
+      </Card>
+
+      <Card title="Create a volume" subtitle="The Docker volume is created immediately with ownership labels.">
+        <form className="form" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+          <div className="form-row">
+            <Field label="Name" htmlFor="vol-name" required hint="Lowercase letters, digits and dashes.">
+              <input id="vol-name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="app-data" />
+            </Field>
+            <Field label="Description" htmlFor="vol-desc">
+              <input id="vol-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Uploads and generated files" />
+            </Field>
+          </div>
+          <Button type="submit" variant="primary" loading={create.isPending}>Create volume</Button>
+        </form>
+      </Card>
+
+      {rows.length > 0 && svcRows.length > 0 ? (
+        <Card title="Attach a volume" subtitle="The mount takes effect on the next deployment of the service.">
+          {rows.map((v) => (
+            <AttachForm key={v.id} volume={v} services={svcRows} onDone={refresh} />
+          ))}
+        </Card>
+      ) : null}
+    </>
+  );
+}
+
+function AttachForm({
+  volume, services, onDone,
+}: {
+  volume: ManagedVolume;
+  services: { id: string; name: string }[];
+  onDone: () => void;
+}) {
+  const toast = useToast();
+  const [serviceId, setServiceId] = useState(services[0]?.id ?? "");
+  const [mountPath, setMountPath] = useState("/data");
+  const [readOnly, setReadOnly] = useState(false);
+  const attach = useMutation({
+    mutationFn: () => api.attachVolume(volume.id, { service_id: serviceId, mount_path: mountPath, read_only: readOnly }),
+    onSuccess: (res) => {
+      toast(`${volume.name} attached to ${res.service} at ${res.mount_path}. Deploy the service to mount it.`, "ok");
+      onDone();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Attach failed", "bad"),
+  });
+  return (
+    <form
+      className="form-row"
+      onSubmit={(e) => { e.preventDefault(); if (serviceId) attach.mutate(); }}
+    >
+      <Field label={`${volume.name} → service`} htmlFor={`attach-svc-${volume.id}`}>
+        <select id={`attach-svc-${volume.id}`} value={serviceId} onChange={(e) => setServiceId(e.target.value)}>
+          {services.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Container path" htmlFor={`attach-path-${volume.id}`} hint="Absolute, not /, /proc, /sys, /dev, /tmp or /run.">
+        <input id={`attach-path-${volume.id}`} value={mountPath} onChange={(e) => setMountPath(e.target.value)} />
+      </Field>
+      <label className="check">
+        <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
+        Read-only
+      </label>
+      <Button type="submit" loading={attach.isPending}>Attach</Button>
+    </form>
   );
 }

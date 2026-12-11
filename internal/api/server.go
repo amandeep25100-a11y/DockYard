@@ -143,6 +143,15 @@ func (s *Server) routes() {
 	m.Handle("GET /api/services/{id}/logs", s.auth(s.serviceLogs))
 	m.Handle("GET /api/services/{id}/metrics", s.auth(s.serviceMetrics))
 	m.Handle("GET /api/services/{id}/deployments", s.auth(s.serviceDeploymentHistory))
+
+	// Managed persistent volumes. A volume is project-scoped; deletion needs the
+	// volume name as confirmation and is refused while a service mounts it.
+	m.Handle("GET /api/projects/{id}/volumes", s.auth(s.listProjectVolumes))
+	m.Handle("POST /api/projects/{id}/volumes", s.auth(s.requireCSRF(s.createProjectVolume)))
+	m.Handle("GET /api/volumes/{id}", s.auth(s.getVolume))
+	m.Handle("DELETE /api/volumes/{id}", s.auth(s.requireCSRF(s.deleteVolume)))
+	m.Handle("POST /api/volumes/{id}/attach", s.auth(s.requireCSRF(s.attachVolume)))
+	m.Handle("POST /api/volumes/{id}/detach", s.auth(s.requireCSRF(s.detachVolume)))
 	m.Handle("GET /api/deployments/{id}/services", s.auth(s.applicationDeploymentServices))
 
 	m.Handle("GET /api/github/repos", s.auth(s.githubRepos))

@@ -188,6 +188,18 @@ type BuildConfig struct {
 	ReadOnlyRoot           bool     `json:"readonly_rootfs,omitempty"`
 	MemoryMB               int64    `json:"memory_mb,omitempty"`
 	CPUs                   float64  `json:"cpus,omitempty"`
+	// Volumes are the managed persistent mounts of this service. Each entry
+	// names a managed_volumes row; the worker resolves it to a Docker volume and
+	// verifies ownership labels before the container starts. The list is part of
+	// the build configuration, so it is versioned and snapshotted per deployment.
+	Volumes []VolumeMount `json:"volumes,omitempty"`
+}
+
+// VolumeMount attaches one managed volume to one container path.
+type VolumeMount struct {
+	VolumeID  string `json:"volume_id"`
+	MountPath string `json:"mount_path"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
 }
 
 type Deployment struct {

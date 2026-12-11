@@ -575,6 +575,11 @@ func (w *Worker) startService(ctx context.Context, dep store.Deployment, project
 	spec2.HostConfig.Init = &initTrue
 	spec2.HostConfig.ReadonlyRootfs = spec.BuildConfig.ReadOnlyRoot
 
+	binds, err := w.volumeBinds(ctx, project.ID, spec.BuildConfig)
+	if err != nil {
+		return store.ContainerRecord{}, fmt.Errorf("volume mount failed: %w", err)
+	}
+	spec2.HostConfig.Binds = binds
 	dockerID, err := w.dk.CreateContainer(ctx, spec2)
 	if err != nil {
 		return store.ContainerRecord{}, fmt.Errorf("container create failed: %w", err)

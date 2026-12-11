@@ -1,7 +1,7 @@
 import type {
   AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence,
   IntelligenceMetrics, LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent,
-  RepairProposal, ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics,
+  ManagedVolume, RepairProposal, ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics,
   ServicesResponse, Session, User,
 } from "./types";
 
@@ -126,6 +126,18 @@ export const api = {
     request<{ logs: LogLine[]; next_after: number }>(`/api/deployments/${id}/logs?type=${type}&after=${after}&limit=${limit}`),
 
   services: (projectId: string) => request<ServicesResponse>(`/api/projects/${projectId}/services`),
+  volumes: (projectId: string) =>
+    request<{ volumes: ManagedVolume[] }>(`/api/projects/${projectId}/volumes`),
+  createVolume: (projectId: string, body: { name: string; description?: string }) =>
+    request<ManagedVolume>(`/api/projects/${projectId}/volumes`, json(body)),
+  attachVolume: (id: string, body: { service_id: string; mount_path: string; read_only?: boolean }) =>
+    request<{ attached: boolean; service: string; mount_path: string; note: string }>(
+      `/api/volumes/${id}/attach`, json(body)),
+  detachVolume: (id: string, serviceId: string) =>
+    request<{ detached: boolean; service: string }>(`/api/volumes/${id}/detach`, json({ service_id: serviceId })),
+  deleteVolume: (id: string, name: string) =>
+    request<{ deleted: boolean; docker_volume_present: boolean }>(
+      `/api/volumes/${id}?confirm=${encodeURIComponent(name)}`, { method: "DELETE" }),
   service: (id: string) => request<ServiceDetail>(`/api/services/${id}`),
   serviceLogs: (id: string, tail = 200) =>
     request<ServiceLogs>(`/api/services/${id}/logs?tail=${tail}`),
