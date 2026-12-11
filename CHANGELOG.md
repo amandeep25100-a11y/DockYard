@@ -3,6 +3,38 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — resource governance and capacity reporting
+
+Builds are scheduled fairly, the queue is bounded, and a full disk stops new
+builds instead of failing them halfway. See
+[docs/RESOURCE_MANAGEMENT.md](docs/RESOURCE_MANAGEMENT.md).
+
+### Added
+
+- Fair, bounded build scheduling in `Store.ClaimJob`: a project at its
+  per-project limit is skipped, and the project with the fewest active builds is
+  served first.
+- `DOCKYARD_PROJECT_BUILD_CONCURRENCY` (default 1), `DOCKYARD_MAX_QUEUE`
+  (default 50), `DOCKYARD_DISK_WARN_PERCENT` (85) and
+  `DOCKYARD_DISK_CRITICAL_PERCENT` (95).
+- Admission control: a full queue returns `409 queue_full` with the depth and
+  the bound instead of growing without limit.
+- Disk gate in the worker: a real `statfs` reading on the build root; at the
+  critical threshold no new build is claimed and `disk_pressure` is reported.
+- `build` block in `GET /api/infrastructure` and a Build capacity card on the
+  Infrastructure page, with measured disk values and the configured bounds.
+- `docs/RESOURCE_MANAGEMENT.md`, including the honest note that BuildKit does
+  not enforce per-build memory or CPU limits.
+
+### Verified
+
+- `TestBuildQueueIsFairAndPerProjectBounded` (real PostgreSQL): with two queued
+  builds for one project and one for another, the first two claims come from
+  different projects, a third claim finds nothing while both are at their limit,
+  and releasing a lease makes the queue claimable again.
+- `GET /api/infrastructure` against a running API returned the configured bounds
+  and a real disk reading (22.2% used, 782 GB free of 1.0 TB).
+
 ## [Unreleased] — control-plane recovery and reconciliation
 
 Reconciliation now compares managed volumes as well as containers and routes,

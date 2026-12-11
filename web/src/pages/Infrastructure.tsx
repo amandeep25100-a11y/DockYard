@@ -35,6 +35,17 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
             <div className="kpi"><span className="kpi-label">Host disk</span><span className="kpi-value mono">{d.disk.available ? `${d.disk.used_percent?.toFixed(1)}%` : "Unavailable"}</span><span className="kpi-note">{d.disk.available ? `${bytes(d.disk.free_bytes)} free of ${bytes(d.disk.total_bytes)}` : undefined}</span></div>
           </div>
 
+          <Card title="Build capacity" subtitle="Platform-wide bounds; a project cannot raise them">
+            <dl className="kv">
+              <div><dt>Global concurrency</dt><dd>{d.build.worker_concurrency} build(s) per worker</dd></div>
+              <div><dt>Per-project limit</dt><dd>{d.build.per_project_limit} concurrent build(s)</dd></div>
+              <div><dt>Queue</dt><dd>{d.build.queued} queued of {d.build.max_queue} allowed · {d.build.active} running</dd></div>
+              <div><dt>Disk pressure</dt><dd>{d.build.disk_pressure} · warn at {d.build.disk_warn_percent}%, stop at {d.build.disk_critical_percent}%</dd></div>
+              <div><dt>Build limits</dt><dd>{d.build.build_memory_mb} MB, {d.build.build_cpus} CPU, timeout {d.build.build_timeout_seconds}s</dd></div>
+            </dl>
+            <p className="hint">{d.build.isolation}</p>
+          </Card>
+
           <Card title="Reconciliation" subtitle="One completed pass: what was compared and what is still open">
             {!rec.data?.last ? (
               <Empty>No reconciliation pass has completed yet. The worker runs one every 20 seconds.</Empty>

@@ -170,7 +170,7 @@ func TestBuildJobClaimIsExclusive(t *testing.T) {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			job, err := st.ClaimJob(ctx, fmt.Sprintf("itest-worker-%d", n), 30*time.Second)
+			job, err := st.ClaimJob(ctx, fmt.Sprintf("itest-worker-%d", n), 30*time.Second, 4)
 			// Other tests may leave claimable jobs in the database; count only
 			// claims of this test's deployment.
 			if err == nil && job.DeploymentID == deploymentID {

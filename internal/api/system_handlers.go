@@ -121,7 +121,22 @@ func (s *Server) infrastructure(w http.ResponseWriter, r *http.Request) {
 	queue, _ := s.St.QueueDepth(r.Context())
 	drift, _ := s.St.OpenDrifts(r.Context(), 50)
 	disk := diskUsage("/")
+	active, _ := s.St.ActiveJobCount(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
+		"build": map[string]any{
+			"worker_concurrency":    s.Cfg.WorkerConcurrency,
+			"per_project_limit":     s.Cfg.ProjectBuildConcurrency,
+			"max_queue":             s.Cfg.MaxQueueDepth,
+			"queued":                queue,
+			"active":                active,
+			"disk_pressure":         pressureFromDisk(s.Cfg.DiskWarnPercent, s.Cfg.DiskCriticalPercent, disk),
+			"disk_warn_percent":     s.Cfg.DiskWarnPercent,
+			"disk_critical_percent": s.Cfg.DiskCriticalPercent,
+			"build_memory_mb":       s.Cfg.BuildMemoryMB,
+			"build_cpus":            s.Cfg.BuildCPUs,
+			"build_timeout_seconds": int(s.Cfg.BuildTimeout.Seconds()),
+			"isolation":             "BuildKit does not enforce per-build memory or CPU limits; concurrency, the build timeout and the disk gate bound a build",
+		},
 		"containers":              containers,
 		"metrics":                 metrics,
 		"workers":                 workers,
@@ -321,4 +336,24 @@ func (s *Server) reconciliation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"last": lastVal, "recent": runs, "open_drift": open,
 	})
+}
+
+// pressureFromDisk classifies the measured disk usage with the same thresholds
+// the worker uses, so the API and the worker cannot disagree.
+func pressureFromDisk(warn, critical int, disk map[string]any) string {
+	if ok, _ := disk["available"].(bool); !ok {
+		return "unavailable"
+	}
+	pct, ok := disk["used_percent"].(float64)
+	if !ok {
+		return "unavailable"
+	}
+	switch {
+	case pct >= float64(critical):
+		return "critical"
+	case pct >= float64(warn):
+		return "warning"
+	default:
+		return "ok"
+	}
 }

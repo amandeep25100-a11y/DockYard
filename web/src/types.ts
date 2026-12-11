@@ -470,6 +470,7 @@ export interface Infrastructure {
   workers: { worker_id: string; active_leases: number; latest_lease_expiry: string }[];
   queue_depth: number;
   drift: Drift[];
+  build: BuildCapacity;
   docker: { api_version: string; host: string };
   metric_source: string;
   metric_interval_seconds: number;
@@ -654,4 +655,19 @@ export interface ReconcileRun {
   volumes_orphan: number;
   volumes_mismatch: number;
   drifts_open: number;
+}
+
+export interface BuildCapacity {
+  worker_concurrency: number;
+  per_project_limit: number;
+  max_queue: number;
+  queued: number;
+  active: number;
+  disk_pressure: string;
+  disk_warn_percent: number;
+  disk_critical_percent: number;
+  build_memory_mb: number;
+  build_cpus: number;
+  build_timeout_seconds: number;
+  isolation: string;
 }

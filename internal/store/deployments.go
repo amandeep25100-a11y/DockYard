@@ -565,16 +565,31 @@ func (s *Store) Events(ctx context.Context, deploymentID string, afterID int64) 
 
 // ClaimJob leases one build job. FOR UPDATE SKIP LOCKED means N workers can
 // claim concurrently without two of them ever seeing the same row.
-func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Duration) (*Job, error) {
+//
+// Scheduling is fair and bounded: a project that already has perProject builds
+// running is skipped, and among eligible projects the one with the fewest
+// running builds wins, then the oldest queued job. A single project therefore
+// cannot occupy every build slot.
+func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Duration, perProject int) (*Job, error) {
+	if perProject < 1 {
+		perProject = 1
+	}
 	var j Job
 	err := s.pool.QueryRow(ctx, `
-		WITH candidate AS (
+		WITH active AS (
+			SELECT d.project_id, count(*) AS n
+			FROM build_jobs j JOIN deployments d ON d.id=j.deployment_id
+			WHERE j.state IN ('leased','running')
+			GROUP BY d.project_id
+		), candidate AS (
 			SELECT j.id FROM build_jobs j
 			JOIN deployments d ON d.id=j.deployment_id
+			LEFT JOIN active a ON a.project_id=d.project_id
 			WHERE d.state='QUEUED'
 			  AND j.state='queued'
 			  AND j.available_at <= now()
-			ORDER BY j.id
+			  AND COALESCE(a.n,0) < $3
+			ORDER BY COALESCE(a.n,0) ASC, j.available_at ASC, j.id ASC
 			FOR UPDATE OF j SKIP LOCKED
 			LIMIT 1
 		)
@@ -582,7 +597,7 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 			lease_expires_at=now()+$2::interval, attempts=j.attempts+1, updated_at=now()
 		FROM candidate WHERE j.id=candidate.id
 		RETURNING j.id, j.deployment_id::text, j.attempts, j.leased_by, j.lease_expires_at`,
-		workerID, lease.String()).
+		workerID, lease.String(), perProject).
 		Scan(&j.ID, &j.DeploymentID, &j.Attempts, &j.LeasedBy, &j.LeaseExpires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -689,4 +704,22 @@ func (s *Store) CrashLoopDeployments(ctx context.Context, maxAttempts int) ([]st
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// QueuedJobCount is the number of builds waiting for a worker. It is the queue
+// depth an operator sees and the value the admission check compares with the
+// configured bound.
+func (s *Store) QueuedJobCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM build_jobs j
+		JOIN deployments d ON d.id=j.deployment_id
+		WHERE j.state='queued' AND d.state='QUEUED'`).Scan(&n)
+	return n, err
+}
+
+// ActiveJobCount is the number of builds a worker currently owns.
+func (s *Store) ActiveJobCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM build_jobs WHERE state IN ('leased','running')`).Scan(&n)
+	return n, err
 }

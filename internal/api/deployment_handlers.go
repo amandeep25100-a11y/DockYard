@@ -54,6 +54,13 @@ func (s *Server) createDeployment(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "invalid_idempotency_key", "idempotency_key must be at most 200 characters")
 		return
 	}
+	// Admission control: the queue is bounded, so a burst of deployments cannot
+	// grow without limit. The refusal names the bound; nothing is queued.
+	if queued, qerr := s.St.QueuedJobCount(r.Context()); qerr == nil && queued >= s.Cfg.MaxQueueDepth {
+		conflict(w, "queue_full", fmt.Sprintf(
+			"the build queue is full (%d of %d); retry when a build finishes", queued, s.Cfg.MaxQueueDepth))
+		return
+	}
 	dep, err := s.St.CreateDeployment(r.Context(), store.CreateDeploymentInput{
 		Project:        p,
 		Trigger:        "manual",

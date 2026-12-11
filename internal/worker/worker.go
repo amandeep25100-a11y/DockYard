@@ -36,6 +36,10 @@ type Worker struct {
 	// on a precpu_stats field that one-shot Docker stats may leave empty.
 	cpuMu   sync.Mutex
 	cpuPrev map[string]cpuReading
+
+	// lastDiskState is the pressure state of the previous check, so the log
+	// records a change instead of repeating the same warning.
+	lastDiskState string
 }
 
 type cpuReading struct {
@@ -89,7 +93,16 @@ func (w *Worker) buildLoop(ctx context.Context, n int) {
 			return
 		default:
 		}
-		job, err := w.st.ClaimJob(ctx, w.cfg.WorkerID, w.cfg.LeaseDuration)
+		// A full disk is a measured condition, not a guess. At the critical
+		// threshold no new build is claimed; queued jobs stay queued and the
+		// condition is reported. Application volumes are never touched.
+		disk := w.diskPressure()
+		w.noteDiskPressure(ctx, disk)
+		if disk.State == diskCritical {
+			sleep(ctx, 10*time.Second)
+			continue
+		}
+		job, err := w.st.ClaimJob(ctx, w.cfg.WorkerID, w.cfg.LeaseDuration, w.cfg.ProjectBuildConcurrency)
 		if errors.Is(err, store.ErrNotFound) {
 			sleep(ctx, 1500*time.Millisecond)
 			continue

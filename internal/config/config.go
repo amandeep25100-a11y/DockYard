@@ -51,6 +51,13 @@ type Config struct {
 	LeaseDuration     time.Duration
 	MetricsInterval   time.Duration
 
+	// Resource governance. These are platform-wide bounds: a project cannot
+	// raise them, it can only wait.
+	ProjectBuildConcurrency int // builds one project may run at once
+	MaxQueueDepth           int // queued builds accepted before new ones are refused
+	DiskWarnPercent         int // used space that triggers a warning
+	DiskCriticalPercent     int // used space that stops new builds
+
 	// GitHub (optional; absence is reported, never faked)
 	GitHubClientID      string
 	GitHubClientSecret  string
@@ -65,41 +72,45 @@ type Config struct {
 
 func Load() (*Config, error) {
 	c := &Config{
-		Env:                 env("DOCKYARD_ENV", "development"),
-		APIAddr:             env("DOCKYARD_API_ADDR", "127.0.0.1:8090"),
-		ProxyAddr:           env("DOCKYARD_PROXY_ADDR", "127.0.0.1:8080"),
-		PublicHost:          env("DOCKYARD_PUBLIC_HOST", "localhost"),
-		ProxyPort:           envInt("DOCKYARD_PROXY_PORT", 8080),
-		APIBaseURL:          strings.TrimRight(env("DOCKYARD_API_BASE_URL", "http://127.0.0.1:8090"), "/"),
-		DatabaseURL:         env("DATABASE_URL", "postgres://dockyard:dockyard@127.0.0.1:55432/dockyard?sslmode=disable"),
-		EncryptionKeyFile:   env("DOCKYARD_ENCRYPTION_KEY_FILE", "./secrets/encryption.key"),
-		CookieSecure:        envBool("DOCKYARD_COOKIE_SECURE", false),
-		SessionTTL:          envDur("DOCKYARD_SESSION_TTL", 7*24*time.Hour),
-		SessionCookie:       "dockyard_session",
-		DockerHost:          env("DOCKER_HOST", "unix:///var/run/docker.sock"),
-		BuildRoot:           env("DOCKYARD_BUILD_ROOT", "/tmp/dockyard-build"),
-		BuildTimeout:        envDur("DOCKYARD_BUILD_TIMEOUT", 15*time.Minute),
-		BuildMemoryMB:       int64(envInt("DOCKYARD_BUILD_MEMORY_MB", 2048)),
-		BuildCPUs:           envFloat("DOCKYARD_BUILD_CPUS", 2),
-		HealthTimeout:       envDur("DOCKYARD_HEALTH_TIMEOUT", 60*time.Second),
-		HealthInterval:      envDur("DOCKYARD_HEALTH_INTERVAL", 1*time.Second),
-		DefaultPort:         envInt("DOCKYARD_DEFAULT_PORT", 8080),
-		DefaultHealthPath:   env("DOCKYARD_DEFAULT_HEALTH_PATH", "/"),
-		ContainerMemoryMB:   int64(envInt("DOCKYARD_CONTAINER_MEMORY_MB", 512)),
-		ContainerCPUs:       envFloat("DOCKYARD_CONTAINER_CPUS", 1),
-		ContainerPids:       int64(envInt("DOCKYARD_CONTAINER_PIDS", 256)),
-		StopGracePeriod:     envDur("DOCKYARD_STOP_GRACE", 10*time.Second),
-		WorkerID:            env("DOCKYARD_WORKER_ID", ""),
-		WorkerConcurrency:   envInt("DOCKYARD_WORKER_CONCURRENCY", 2),
-		LeaseDuration:       envDur("DOCKYARD_LEASE_DURATION", 2*time.Minute),
-		MetricsInterval:     envDur("DOCKYARD_METRICS_INTERVAL", 10*time.Second),
-		GitHubClientID:      env("GITHUB_CLIENT_ID", ""),
-		GitHubClientSecret:  env("GITHUB_CLIENT_SECRET", ""),
-		GitHubWebhookSecret: env("GITHUB_WEBHOOK_SECRET", ""),
-		GitHubBaseURL:       env("GITHUB_BASE_URL", "https://api.github.com"),
-		GitHubOAuthBaseURL:  env("GITHUB_OAUTH_BASE_URL", "https://github.com"),
-		RateLimitPerMinute:  envInt("DOCKYARD_RATE_LIMIT", 240),
-		MaxBodyBytes:        int64(envInt("DOCKYARD_MAX_BODY_BYTES", 1<<20)),
+		Env:                     env("DOCKYARD_ENV", "development"),
+		APIAddr:                 env("DOCKYARD_API_ADDR", "127.0.0.1:8090"),
+		ProxyAddr:               env("DOCKYARD_PROXY_ADDR", "127.0.0.1:8080"),
+		PublicHost:              env("DOCKYARD_PUBLIC_HOST", "localhost"),
+		ProxyPort:               envInt("DOCKYARD_PROXY_PORT", 8080),
+		APIBaseURL:              strings.TrimRight(env("DOCKYARD_API_BASE_URL", "http://127.0.0.1:8090"), "/"),
+		DatabaseURL:             env("DATABASE_URL", "postgres://dockyard:dockyard@127.0.0.1:55432/dockyard?sslmode=disable"),
+		EncryptionKeyFile:       env("DOCKYARD_ENCRYPTION_KEY_FILE", "./secrets/encryption.key"),
+		CookieSecure:            envBool("DOCKYARD_COOKIE_SECURE", false),
+		SessionTTL:              envDur("DOCKYARD_SESSION_TTL", 7*24*time.Hour),
+		SessionCookie:           "dockyard_session",
+		DockerHost:              env("DOCKER_HOST", "unix:///var/run/docker.sock"),
+		BuildRoot:               env("DOCKYARD_BUILD_ROOT", "/tmp/dockyard-build"),
+		BuildTimeout:            envDur("DOCKYARD_BUILD_TIMEOUT", 15*time.Minute),
+		BuildMemoryMB:           int64(envInt("DOCKYARD_BUILD_MEMORY_MB", 2048)),
+		BuildCPUs:               envFloat("DOCKYARD_BUILD_CPUS", 2),
+		HealthTimeout:           envDur("DOCKYARD_HEALTH_TIMEOUT", 60*time.Second),
+		HealthInterval:          envDur("DOCKYARD_HEALTH_INTERVAL", 1*time.Second),
+		DefaultPort:             envInt("DOCKYARD_DEFAULT_PORT", 8080),
+		DefaultHealthPath:       env("DOCKYARD_DEFAULT_HEALTH_PATH", "/"),
+		ContainerMemoryMB:       int64(envInt("DOCKYARD_CONTAINER_MEMORY_MB", 512)),
+		ContainerCPUs:           envFloat("DOCKYARD_CONTAINER_CPUS", 1),
+		ContainerPids:           int64(envInt("DOCKYARD_CONTAINER_PIDS", 256)),
+		StopGracePeriod:         envDur("DOCKYARD_STOP_GRACE", 10*time.Second),
+		WorkerID:                env("DOCKYARD_WORKER_ID", ""),
+		WorkerConcurrency:       envInt("DOCKYARD_WORKER_CONCURRENCY", 2),
+		LeaseDuration:           envDur("DOCKYARD_LEASE_DURATION", 2*time.Minute),
+		MetricsInterval:         envDur("DOCKYARD_METRICS_INTERVAL", 10*time.Second),
+		ProjectBuildConcurrency: envInt("DOCKYARD_PROJECT_BUILD_CONCURRENCY", 1),
+		MaxQueueDepth:           envInt("DOCKYARD_MAX_QUEUE", 50),
+		DiskWarnPercent:         envInt("DOCKYARD_DISK_WARN_PERCENT", 85),
+		DiskCriticalPercent:     envInt("DOCKYARD_DISK_CRITICAL_PERCENT", 95),
+		GitHubClientID:          env("GITHUB_CLIENT_ID", ""),
+		GitHubClientSecret:      env("GITHUB_CLIENT_SECRET", ""),
+		GitHubWebhookSecret:     env("GITHUB_WEBHOOK_SECRET", ""),
+		GitHubBaseURL:           env("GITHUB_BASE_URL", "https://api.github.com"),
+		GitHubOAuthBaseURL:      env("GITHUB_OAUTH_BASE_URL", "https://github.com"),
+		RateLimitPerMinute:      envInt("DOCKYARD_RATE_LIMIT", 240),
+		MaxBodyBytes:            int64(envInt("DOCKYARD_MAX_BODY_BYTES", 1<<20)),
 	}
 	if c.WorkerID == "" {
 		host, _ := os.Hostname()
@@ -110,6 +121,16 @@ func Load() (*Config, error) {
 	}
 	if c.ProxyPort <= 0 || c.ProxyPort > 65535 {
 		return nil, fmt.Errorf("DOCKYARD_PROXY_PORT out of range")
+	}
+	if c.ProjectBuildConcurrency < 1 {
+		return nil, fmt.Errorf("DOCKYARD_PROJECT_BUILD_CONCURRENCY must be at least 1")
+	}
+	if c.MaxQueueDepth < 1 {
+		return nil, fmt.Errorf("DOCKYARD_MAX_QUEUE must be at least 1")
+	}
+	if c.DiskWarnPercent <= 0 || c.DiskWarnPercent >= 100 ||
+		c.DiskCriticalPercent <= c.DiskWarnPercent || c.DiskCriticalPercent > 100 {
+		return nil, fmt.Errorf("disk thresholds must satisfy 0 < warn < critical <= 100")
 	}
 	return c, nil
 }
