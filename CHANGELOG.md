@@ -3,6 +3,29 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — production git deployment lifecycle
+
+A real Git repository was deployed, redeployed and rolled back through the
+production Compose stack, with a managed volume attached throughout. The run
+found and fixed two production defects.
+
+### Fixed
+
+- The production image installed `docker-cli` without `docker-cli-buildx`, so
+  every BuildKit build failed with "BuildKit is enabled but the buildx component
+  is missing or broken". `deploy/Dockerfile` now installs the plugin.
+- The build heartbeat treated a job that had already finished as a lost lease
+  and cancelled the deployment context. `Store.JobState` now distinguishes a
+  completed job from a job owned by another worker, and the heartbeat returns
+  quietly in the first case.
+
+### Verified
+
+- `v1` deployed from `http://…/app.git`, served `v1` through the proxy, wrote a
+  marker into its managed volume. `v2` deployed, served `v2`, and the marker
+  written by `v1` was still present. Rolling back to the `v1` deployment served
+  `v1` again with the same marker and the same single Docker volume.
+
 ## [Unreleased] — application volume backup and restore
 
 ### Added

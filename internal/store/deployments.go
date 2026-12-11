@@ -590,6 +590,17 @@ func (s *Store) ClaimJob(ctx context.Context, workerID string, lease time.Durati
 	return &j, err
 }
 
+// JobState returns the current state of a build job. The heartbeat uses it to
+// tell "the job finished while I was renewing" from "another worker owns it".
+func (s *Store) JobState(ctx context.Context, jobID int64) (string, error) {
+	var st string
+	err := s.pool.QueryRow(ctx, `SELECT state FROM build_jobs WHERE id=$1`, jobID).Scan(&st)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return st, err
+}
+
 func (s *Store) StartJob(ctx context.Context, jobID int64, workerID string) error {
 	tag, err := s.pool.Exec(ctx, `UPDATE build_jobs SET state='running', updated_at=now()
 		WHERE id=$1 AND leased_by=$2`, jobID, workerID)

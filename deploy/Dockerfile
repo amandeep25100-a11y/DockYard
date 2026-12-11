@@ -36,8 +36,10 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
 # ---- runtime -----------------------------------------------------------------
 FROM alpine:3.20
 # docker-cli: the worker runs `docker build` against the mounted engine socket.
+# docker-cli-buildx: BuildKit is the default builder; without the plugin every
+# build fails with "BuildKit is enabled but the buildx component is missing".
 # git: repository checkouts. ca-certificates: registries and providers.
-RUN apk add --no-cache ca-certificates docker-cli git tzdata \
+RUN apk add --no-cache ca-certificates docker-cli docker-cli-buildx git tzdata \
  && mkdir -p /var/lib/dockyard/build
 COPY --from=build /out/ /usr/local/bin/
 ENV DOCKYARD_ENV=production

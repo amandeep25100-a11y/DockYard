@@ -582,6 +582,15 @@ func (w *Worker) heartbeat(ctx context.Context, cancel context.CancelFunc, jobID
 			return
 		case <-t.C:
 			if err := w.st.HeartbeatJob(ctx, jobID, w.cfg.WorkerID, w.cfg.LeaseDuration); err != nil {
+				// A finished job cannot be renewed. That is not a lost lease: the
+				// build completed and the deployment continues. Only a job that is
+				// still open but no longer ours means another worker took over.
+				if errors.Is(err, store.ErrConflict) {
+					if st, serr := w.st.JobState(ctx, jobID); serr == nil &&
+						(st == "succeeded" || st == "failed" || st == "cancelled") {
+						return
+					}
+				}
 				w.log.Warn("build lease lost; cancelling build", "job_id", jobID, "error", err)
 				cancel()
 				return
