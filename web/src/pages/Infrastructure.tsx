@@ -46,19 +46,51 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
             <p className="hint">{d.build.isolation}</p>
           </Card>
 
-          <Card title="Reconciliation" subtitle="One completed pass: what was compared and what is still open">
+          <Card title="Reconciliation" subtitle="Policy-driven: detect, classify, then repair only what the policy allows">
             {!rec.data?.last ? (
               <Empty>No reconciliation pass has completed yet. The worker runs one every 20 seconds.</Empty>
             ) : (
-              <dl className="kv">
-                <div><dt>Last pass</dt><dd>{timeAgo(rec.data.last.finished_at)} · {rec.data.last.duration_ms} ms</dd></div>
-                <div><dt>Result</dt><dd>{rec.data.last.ok ? "completed" : `failed: ${rec.data.last.error}`}</dd></div>
-                <div><dt>Checked</dt><dd>{rec.data.last.containers_checked} container(s), {rec.data.last.volumes_checked} volume(s)</dd></div>
-                <div><dt>Volume differences</dt><dd>{rec.data.last.volumes_missing} missing, {rec.data.last.volumes_orphan} orphan, {rec.data.last.volumes_mismatch} mismatched</dd></div>
-                <div><dt>Open differences</dt><dd>{rec.data.open_drift}</dd></div>
-              </dl>
+              <>
+                <dl className="kv">
+                  <div><dt>Infrastructure state</dt><dd>
+                    <Tag tone={rec.data.state === "healthy" ? "ok" : rec.data.state === "degraded" ? "warn" : "bad"}>
+                      {rec.data.state}
+                    </Tag> {rec.data.reason}
+                  </dd></div>
+                  <div><dt>Last pass</dt><dd>{timeAgo(rec.data.last.finished_at)} · {rec.data.last.duration_ms} ms</dd></div>
+                  <div><dt>Pass result</dt><dd>{rec.data.last.ok ? "completed" : `failed: ${rec.data.last.error}`}</dd></div>
+                  <div><dt>Checked</dt><dd>{rec.data.last.containers_checked} container(s), {rec.data.last.volumes_checked} volume(s)</dd></div>
+                  <div><dt>Open drift</dt><dd>{rec.data.counts.open} total · {rec.data.counts.critical} critical</dd></div>
+                  <div><dt>Needs approval</dt><dd>{rec.data.counts.approval_required}</dd></div>
+                  <div><dt>Needs a person</dt><dd>{rec.data.counts.manual_required}</dd></div>
+                  <div><dt>Repairs</dt><dd>{rec.data.last.repairs_verified} verified of {rec.data.last.repairs_attempted} attempted{rec.data.last.repairs_failed > 0 ? ` · ${rec.data.last.repairs_failed} failed` : ""}</dd></div>
+                </dl>
+                {rec.data.drifts.length > 0 && (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <caption className="sr-only">Open reconciliation drift, classified by repair policy</caption>
+                      <thead>
+                        <tr><th scope="col">Code</th><th scope="col">Resource</th><th scope="col">Severity</th><th scope="col">Policy</th><th scope="col">Status</th><th scope="col">Seen</th><th scope="col">Next action</th></tr>
+                      </thead>
+                      <tbody>
+                        {rec.data.drifts.map((dr) => (
+                          <tr key={dr.id}>
+                            <td className="mono">{dr.code}</td>
+                            <td className="mono break">{dr.resource}</td>
+                            <td>{dr.severity}</td>
+                            <td>{dr.class === "safe_automatic" ? "automatic" : dr.class === "approval_required" ? "approval" : "manual only"}</td>
+                            <td>{dr.status}</td>
+                            <td>{dr.observations}× · {timeAgo(dr.last_observed_at)}</td>
+                            <td>{dr.recommended_action}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
             )}
-            <p className="hint">Reconciliation repairs routes and retires containers of finished deployments. It never deletes a volume, never creates an empty replacement, and never changes a resource whose Dockyard ownership is not proven by labels.</p>
+            <p className="hint">The pass observes Docker and PostgreSQL, records each difference with a stable code, and applies the policy. It repairs only two things by itself: a route to a verified live deployment, and the removal of a container whose deployment is already finished. Everything else is approval or manual. It never deletes a volume, never creates an empty replacement, and never rewrites ownership labels.</p>
           </Card>
 
           <Card title="Containers" subtitle={`Source: ${d.metric_source} · interval ${d.metric_interval_seconds}s`}

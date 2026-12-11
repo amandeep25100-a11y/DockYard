@@ -464,6 +464,42 @@ export interface Drift {
   detected_at: string;
 }
 
+// One recorded reconciliation drift with its policy classification.
+export interface DriftView {
+  id: number;
+  code: string;
+  kind: string;
+  severity: "info" | "warning" | "critical";
+  class: "safe_automatic" | "approval_required" | "manual_only";
+  status: "open" | "awaiting_approval" | "manual_required" | "resolved" | "verification_failed";
+  resource: string;
+  detail: Record<string, unknown>;
+  detected_at: string;
+  last_observed_at: string;
+  observations: number;
+  recommended_action: string;
+  manual_reason?: string;
+}
+
+export interface DriftCounts {
+  open: number;
+  critical: number;
+  approval_required: number;
+  manual_required: number;
+  warning: number;
+  info: number;
+}
+
+export interface ReconciliationView {
+  state: "healthy" | "degraded" | "failed" | "unknown";
+  reason: string;
+  last: ReconcileRun | null;
+  recent: ReconcileRun[];
+  open_drift: number;
+  counts: DriftCounts;
+  drifts: DriftView[];
+}
+
 export interface Infrastructure {
   containers: Container[];
   metrics: Record<string, MetricSample>;
@@ -655,6 +691,13 @@ export interface ReconcileRun {
   volumes_orphan: number;
   volumes_mismatch: number;
   drifts_open: number;
+  drifts_critical: number;
+  drifts_approval: number;
+  drifts_manual: number;
+  repairs_attempted: number;
+  repairs_verified: number;
+  repairs_failed: number;
+  docker_available: boolean;
 }
 
 export interface BuildCapacity {

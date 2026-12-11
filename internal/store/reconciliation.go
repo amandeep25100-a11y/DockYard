@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,13 @@ type ReconcileRun struct {
 	VolumesOrphan     int       `json:"volumes_orphan"`
 	VolumesMismatch   int       `json:"volumes_mismatch"`
 	DriftsOpen        int       `json:"drifts_open"`
+	DriftsCritical    int       `json:"drifts_critical"`
+	DriftsApproval    int       `json:"drifts_approval"`
+	DriftsManual      int       `json:"drifts_manual"`
+	RepairsAttempted  int       `json:"repairs_attempted"`
+	RepairsVerified   int       `json:"repairs_verified"`
+	RepairsFailed     int       `json:"repairs_failed"`
+	DockerAvailable   bool      `json:"docker_available"`
 }
 
 // RecordReconcileRun persists one pass.
@@ -30,23 +38,28 @@ func (s *Store) RecordReconcileRun(ctx context.Context, r ReconcileRun) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO reconcile_runs (started_at, finished_at, duration_ms, ok, error,
 			containers_checked, volumes_checked, volumes_missing, volumes_orphan,
-			volumes_mismatch, drifts_open)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			volumes_mismatch, drifts_open, drifts_critical, drifts_approval, drifts_manual,
+			repairs_attempted, repairs_verified, repairs_failed, docker_available)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		r.StartedAt, r.FinishedAt, r.DurationMS, r.OK, truncate(r.Error, 1000),
 		r.ContainersChecked, r.VolumesChecked, r.VolumesMissing, r.VolumesOrphan,
-		r.VolumesMismatch, r.DriftsOpen)
+		r.VolumesMismatch, r.DriftsOpen, r.DriftsCritical, r.DriftsApproval, r.DriftsManual,
+		r.RepairsAttempted, r.RepairsVerified, r.RepairsFailed, r.DockerAvailable)
 	return err
 }
 
 const reconcileColumns = `id, started_at, finished_at, duration_ms, ok, error,
 	containers_checked, volumes_checked, volumes_missing, volumes_orphan,
-	volumes_mismatch, drifts_open`
+	volumes_mismatch, drifts_open, drifts_critical, drifts_approval, drifts_manual,
+	repairs_attempted, repairs_verified, repairs_failed, docker_available`
 
 func scanReconcileRun(row pgx.Row) (ReconcileRun, error) {
 	var r ReconcileRun
 	err := row.Scan(&r.ID, &r.StartedAt, &r.FinishedAt, &r.DurationMS, &r.OK, &r.Error,
 		&r.ContainersChecked, &r.VolumesChecked, &r.VolumesMissing, &r.VolumesOrphan,
-		&r.VolumesMismatch, &r.DriftsOpen)
+		&r.VolumesMismatch, &r.DriftsOpen, &r.DriftsCritical, &r.DriftsApproval,
+		&r.DriftsManual, &r.RepairsAttempted, &r.RepairsVerified, &r.RepairsFailed,
+		&r.DockerAvailable)
 	if err == pgx.ErrNoRows {
 		return r, ErrNotFound
 	}
@@ -111,4 +124,28 @@ func (s *Store) AllManagedVolumes(ctx context.Context) ([]ManagedVolume, error) 
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// TryAcquireReconcileLease claims the right to run one pass. A second worker
+// gets false instead of running a concurrent, possibly destructive pass. The
+// lease expires, so a crashed owner does not block reconciliation forever.
+func (s *Store) TryAcquireReconcileLease(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	var got string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO reconcile_leases (name, owner, locked_until)
+		VALUES ($1,$2,now()+$3::interval)
+		ON CONFLICT (name) DO UPDATE SET owner=EXCLUDED.owner, locked_until=EXCLUDED.locked_until
+		WHERE reconcile_leases.locked_until < now() OR reconcile_leases.owner = EXCLUDED.owner
+		RETURNING owner`, name, owner, ttl.String()).Scan(&got)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ReleaseReconcileLease frees the lease only if this owner still holds it.
+func (s *Store) ReleaseReconcileLease(ctx context.Context, name, owner string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE reconcile_leases SET locked_until=now() WHERE name=$1 AND owner=$2`, name, owner)
+	return err
 }

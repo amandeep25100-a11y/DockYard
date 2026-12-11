@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"runtime/debug"
@@ -324,18 +325,53 @@ func (s *Server) reconciliation(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, s.Log, "read reconciliation runs", err)
 		return
 	}
-	open, err := s.St.OpenDriftCount(ctx)
+	counts, err := s.St.DriftCounts(ctx)
 	if err != nil {
-		serverErr(w, s.Log, "count open drift", err)
+		serverErr(w, s.Log, "count drift", err)
+		return
+	}
+	drifts, err := s.St.OpenDriftViews(ctx, 100)
+	if err != nil {
+		serverErr(w, s.Log, "list drift", err)
 		return
 	}
 	var lastVal any
-	if err == nil && last.ID != 0 {
+	if last.ID != 0 {
 		lastVal = last
 	}
+	// A pass that ran is not the same as a healthy installation. The state is
+	// derived from the last pass result and the open drift, and it says which.
+	state, reason := reconciliationHealth(last, counts)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"last": lastVal, "recent": runs, "open_drift": open,
+		"state":      state,
+		"reason":     reason,
+		"last":       lastVal,
+		"recent":     runs,
+		"open_drift": counts.Open,
+		"counts":     counts,
+		"drifts":     drifts,
 	})
+}
+
+// reconciliationHealth answers "how is the infrastructure", which is a different
+// question from "did the last pass run". Both are reported.
+func reconciliationHealth(last store.ReconcileRun, c store.DriftCounts) (string, string) {
+	if last.ID == 0 {
+		return "unknown", "no reconciliation pass has completed yet"
+	}
+	if !last.OK || !last.DockerAvailable {
+		return "failed", "the last pass could not inspect the infrastructure: " + last.Error
+	}
+	switch {
+	case c.Critical > 0:
+		return "degraded", fmt.Sprintf("%d critical drift(s) are open", c.Critical)
+	case c.Manual > 0:
+		return "degraded", fmt.Sprintf("%d drift(s) need a person", c.Manual)
+	case c.Open > 0:
+		return "degraded", fmt.Sprintf("%d drift(s) are waiting for approval or information", c.Open)
+	default:
+		return "healthy", "the last pass completed and no drift is open"
+	}
 }
 
 // pressureFromDisk classifies the measured disk usage with the same thresholds

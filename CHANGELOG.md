@@ -3,6 +3,54 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — policy-driven reconciliation
+
+Reconciliation now separates detection from repair and classifies every drift
+with a repair policy. See
+[docs/RECOVERY_AND_RECONCILIATION.md](docs/RECOVERY_AND_RECONCILIATION.md).
+
+### Added
+
+- `internal/reconcile`: the drift taxonomy (stable codes, severity, policy class,
+  recommended action) and the decision function. An unknown code is manual only.
+- `migrations/0012`: drift code, class, status, observation counter and manual
+  reason; one open row per condition enforced by a partial unique index; per-pass
+  drift and repair counts; `reconcile_leases` for one pass at a time.
+- Staged pass: observe, compare, classify, record, repair, verify, summarise.
+  Detection no longer changes infrastructure.
+- Drift lifecycle: `open`, `awaiting_approval`, `manual_required`, `resolved`,
+  `verification_failed`. A resolved row is never reopened; a returning condition
+  is a new occurrence and keeps the earlier history.
+- `docs/RECOVERY_AND_RECONCILIATION.md`: taxonomy, policy, lifecycle, concurrency
+  and the December drift audit.
+
+### Fixed
+
+- A route with no target (`deployment_id IS NULL`) was reported as
+  `route_unavailable`, which marked three healthy projects as outages. It is the
+  normal state before a first deployment; the detector no longer reports it.
+- The pass treated a Docker list error as "every container is gone". An
+  unavailable engine now resolves nothing and records `docker_unavailable`.
+- `GET /api/reconciliation` reports `state` (`healthy`, `degraded`, `failed`,
+  `unknown`), the reason, and counts by class, separately from `last.ok`.
+
+### Verified
+
+- `TestDriftLifecycleIsDeduplicatedAndClassified` and
+  `TestReconcileLeaseExcludesConcurrentWorkers` pass on real PostgreSQL; the
+  policy unit tests pass.
+- Runtime, development database with real Docker: 8 open drifts → 5; the 3 route
+  false positives are gone; the 5 remaining are orphan containers and an orphan
+  volume held for manual action. `GET /api/reconciliation` returned
+  `state=degraded`, `counts.manual_required=5`, `last.docker_available=true`.
+
+### Not done
+
+- Approval-required repairs have no executor: they are recorded as
+  `awaiting_approval` and change nothing.
+- Network, wrong-image, stalled-deployment and job-lease detectors are classified
+  but not implemented.
+
 ## [Unreleased] — complete production acceptance suite
 
 `scripts/acceptance.sh` runs the production Compose stack end to end and fails on

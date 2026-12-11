@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/dockyard/dockyard/internal/reconcile"
 )
 
 // ---- request metrics (written by the edge proxy) ----
@@ -175,28 +177,21 @@ func (s *Store) OverviewForOrg(ctx context.Context, orgID string) (Overview, err
 
 // ---- drift ----
 
+// InsertDrift records one detection. It applies the same taxonomy and policy
+// classification as the reconciliation pass, so a health or disk finding is not
+// a lower-quality record than a container finding.
 func (s *Store) InsertDrift(ctx context.Context, kind, resource string, detail map[string]any) error {
-	var exists bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM drift_reports
-			WHERE kind=$1 AND resolved_at IS NULL AND detail->>'resource'=$2)`, kind, resource).Scan(&exists)
-	if err != nil {
-		return err
+	id, _, err := s.ObserveDrift(ctx, Finding{Code: reconcile.Code(kind), Resource: resource, Detail: detail})
+	if err == nil && reconcile.Decide(reconcile.Code(kind)).Automatic {
+		// A detection with an automatic policy still needs its repair; the
+		// caller's own repair path closes it. Nothing is closed here.
+		_ = id
 	}
-	if exists {
-		return nil
-	}
-	if detail == nil {
-		detail = map[string]any{}
-	}
-	detail["resource"] = resource
-	_, err = s.pool.Exec(ctx, `INSERT INTO drift_reports (kind, detail) VALUES ($1,$2)`, kind, detail)
 	return err
 }
 
 func (s *Store) ResolveDrift(ctx context.Context, kind, resource string) error {
-	return s.exec(ctx, `UPDATE drift_reports SET resolved_at=now()
-		WHERE kind=$1 AND resolved_at IS NULL AND detail->>'resource'=$2`, kind, resource)
+	return s.ResolveDriftVerified(ctx, reconcile.Code(kind), resource)
 }
 
 // ResolveDriftsNotIn closes open reports of one kind whose resource is no

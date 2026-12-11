@@ -21,34 +21,111 @@ change it.
 ## 2. The pass
 
 `Worker.ReconcileOnce` runs every 20 seconds and is also the unit the tests call.
+It is built from stages that are separate in the code:
 
-1. **Containers.** List containers labelled `dockyard.managed=true`, compare with
-   `containers` rows.
-   - Container with no row → `container_orphan` drift. Reported only.
-   - Row whose container is gone → `container_missing` drift, the row is marked
-     removed, and a `RUNNING` deployment is failed with a reason.
-   - Container of a deployment in `FAILED`, `SUPERSEDED`, `STOPPED` or
-     `CANCELLED` → stopped and removed, then `container_retired` is recorded and
-     closed. This is the only automatic removal, and the desired state for those
-     deployments is unambiguously "not serving".
-2. **Volumes.** List volumes labelled `dockyard.managed=true`, compare with
-   `managed_volumes` rows.
-   - Row with no Docker volume → `volume_missing` drift. **No empty replacement
-     is created**: that would hide data loss.
-   - Volume whose instance, project or volume label does not match the row →
-     `volume_mismatch` drift. It is not mounted and not removed.
-   - Labelled volume with no row → `volume_orphan` drift. Reported only.
-   - A volume that reappears with correct labels resolves the report.
-3. **Routes.** A route pointing at a deployment that is not serving is repaired
-   to the project's live deployment, recorded as a remediation, and the drift is
-   opened and closed in the same pass.
-4. **Record.** The pass writes one `reconcile_runs` row: start, finish, duration,
-   ok/error, containers checked, volumes checked, missing/orphan/mismatch
-   counts, and the number of open differences.
+| Stage | Function | May change infrastructure |
+|---|---|---|
+| Observe | `observeInfrastructure` | no |
+| Compare | `compareInfrastructure` | no |
+| Classify | `reconcile.Decide` | no |
+| Record | `Store.ObserveDrift` | writes a row, changes nothing in Docker |
+| Repair | `rebuildRoute`, `retireContainer` | only policy class A |
+| Verify | re-read the resource, then `ResolveDriftVerified` | the report, not the resource |
+| Summarise | `RecordReconcileRun` | writes a row |
 
-Every finding is keyed by `(kind, resource)` and `InsertDrift` refuses to open a
-second report for a condition that is already open. Running the pass twice
-therefore changes nothing the second time; the tests assert exactly that.
+Detection therefore never mutates infrastructure, and a recorded drift is not a
+permission to repair it.
+
+### 2.1 Observation must succeed first
+
+If Docker cannot be listed, the pass returns `ok=false`,
+`docker_available=false`, records `docker_unavailable`, and **resolves nothing**.
+A missing answer is not evidence that every container disappeared. That rule is
+what makes a Docker daemon restart safe to recover from.
+
+### 2.2 Drift taxonomy
+
+Every condition has a stable code, a severity, a policy class and a recommended
+action. The table is `internal/reconcile/policy.go`; the test
+`TestSafeAutomaticSetIsSmall` fails if the automatic set grows without review.
+
+| Area | Codes |
+|---|---|
+| Container | `container_missing`, `container_orphan`, `container_exited`, `container_unhealthy`, `container_wrong_image`, `container_wrong_network`, `container_duplicate`, `container_retired` |
+| Volume | `volume_missing`, `volume_orphan`, `volume_mismatch` |
+| Network | `network_missing`, `network_mismatch` |
+| Route | `route_unbound`, `route_stale`, `route_unavailable` |
+| Deployment and jobs | `deployment_stalled`, `job_lease_expired` |
+| Engine | `docker_unavailable`, `disk_pressure`, `healthcheck_failing` |
+
+A code that has no table entry is classified **manual only**. An unknown
+condition is never repaired.
+
+### 2.3 Repair policy
+
+| Class | Meaning | Current codes |
+|---|---|---|
+| A `safe_automatic` | Non-destructive, idempotent, ownership-checked, verified after execution | `route_stale` (rebuild one route pointer), `container_retired` (remove a container whose deployment is finished), `route_unbound` (no record) |
+| B `approval_required` | Changes state or traffic, so a person must approve | `container_missing`, `container_wrong_network`, `network_missing`, `route_unavailable`, `deployment_stalled`, `job_lease_expired` |
+| C `manual_only` | Could destroy data, or the correct outcome cannot be proven | `volume_missing`, `volume_orphan`, `volume_mismatch`, `network_mismatch`, `container_orphan`, `container_duplicate`, `container_wrong_image`, `container_exited`, `container_unhealthy`, `docker_unavailable`, `disk_pressure`, `healthcheck_failing` |
+
+**Class B has no executor in this build.** Such a drift is recorded with status
+`awaiting_approval` and evidence; nothing changes until an executor and an
+approval surface exist. The dashboard says so, and this document does not claim
+otherwise.
+
+### 2.4 Drift lifecycle
+
+`open` → `awaiting_approval` or `manual_required` → `resolved`, or
+`verification_failed` when an executed repair did not verify.
+
+- The database enforces one open row per `(kind, resource)` with a partial unique
+  index. A repeated observation updates `last_observed_at`, increments
+  `observations`, updates the evidence, and keeps a status that a person or a
+  repair already set.
+- A resolved row is never deleted and never reopened: if the condition comes
+  back, a new occurrence is created and the earlier repair history stays.
+- `ResolveDriftVerified` is only called when the pass re-observed the resource
+  and the condition is gone, or when `retireContainer` inspected the container
+  after removal and got "not found".
+
+### 2.5 Concurrency
+
+`reconcile_leases` holds one row per pass name. `TryAcquireReconcileLease` is a
+single statement: a second worker gets no lease and records nothing, so two
+passes cannot run destructively at once. The lease expires after two minutes, so
+a crashed worker does not block reconciliation forever. `TestReconcileLease
+ExcludesConcurrentWorkers` covers exclusion, renewal and release.
+
+### 2.6 What the pass repairs automatically
+
+1. **A stale route.** It reads the project's `RUNNING` deployment, changes one
+   pointer, re-reads `routes`, and only then closes the drift. If the route does
+   not resolve to a `RUNNING` deployment with a live container, the drift is set
+   to `verification_failed` and the remediation row records the failure.
+2. **A container of a finished deployment.** It proves ownership from the
+   database row and the deployment id, stops and removes the container, inspects
+   it to confirm it is gone, then closes the drift.
+
+It creates no network, no container and no volume. It never mounts a volume
+whose labels do not match, and it never rewrites a label.
+
+### 2.7 Health semantics
+
+`GET /api/reconciliation` reports two different facts:
+
+- `last.ok` and `last.docker_available`: did the pass inspect everything?
+- `state` and `counts`: is the installation healthy?
+
+| State | Meaning |
+|---|---|
+| `healthy` | The last pass inspected everything and no drift is open |
+| `degraded` | The pass worked, but drift is open; `reason` names the class |
+| `failed` | The last pass could not inspect the infrastructure |
+| `unknown` | No pass has completed |
+
+`open_drift` is a count of open rows, not a health verdict. A pass that runs
+successfully and finds critical drift is `degraded`, not healthy.
 
 ## 3. Interrupted operations
 
@@ -133,30 +210,65 @@ Infrastructure page. The action is audited and idempotent.
 **A deployment stuck in a non-terminal state.** Wait for the 5-minute reaper. If
 it stays, check the worker log for the lease and the failure reason.
 
-## 8. Known limitations
+## 8. Drift audit — December 2026
 
+The development installation held **8 open drifts** before this milestone. Each
+was read from `drift_reports`, compared with Docker and with the project rows,
+and classified. Nothing was resolved to lower the count.
+
+| Code | Resource | Finding | Classification | Action |
+|---|---|---|---|---|
+| `route_unavailable` | `skillproof` | Route exists, `deployment_id` is empty; the project exists and has no deployment | **False positive.** A route with no target is the normal state before a first successful deployment | Detector fixed (`route_unbound`); the report closed by the next pass |
+| `route_unavailable` | `dir-mso-e2e` | Same | False positive | Same |
+| `route_unavailable` | `stellar-skill-proof` | Same | False positive | Same |
+| `container_orphan` | `fe-test`, `fe-test2`, `fe-test3` | Exited containers labelled `dockyard.managed=true`, no live row; left by an earlier test run | Genuine orphan, harmless | Manual only. Not removed |
+| `container_orphan` | `dockyard-git-lifecycle-two-7-web` | Running container; its project and deployment were deleted | Genuine orphan with running workload | Manual only. Not removed |
+| `volume_orphan` | `dockyard-vol-git-lifecycle-two-app-data` | Labelled volume; its project was deleted, so no row owns it | Genuine orphan holding data | Manual only. Back up before any removal |
+
+Result: **8 open → 5 open.** The 3 false positives were fixed in the detector and
+disappear naturally on the next pass (`observations` shows them re-observed
+before closure). The 5 remaining are real and need a person; two of them
+(`dockyard-git-lifecycle-two-7-web`, `dockyard-vol-git-lifecycle-two-app-data`)
+are the leftover of a deleted test project.
+
+The false positive had a real cost: it reported three healthy projects as
+unavailable, and `ok: true` made the summary look clean while the count was
+wrong. That is why "the pass ran" and "the infrastructure is healthy" are now
+separate fields.
+
+## 9. Known limitations
+
+- **Class B repairs have no executor.** A missing container, a missing network
+  and an unavailable route are recorded as `awaiting_approval`; Dockyard does not
+  create them. The existing repair-proposal workspace covers build configuration
+  changes, not infrastructure actions, and this milestone did not add a second
+  approval surface.
 - Reconciliation does not verify that a running container actually mounts the
   volume its service declares; it verifies that the volume exists and is owned.
-  A container created before a mount change keeps its old mounts until it is
-  replaced.
-- Docker networks are not reconciled. A missing project network is detected only
-  indirectly, as a container that fails to start.
-- An idle worker is indistinguishable from a stopped one without a lease.
+- Docker networks are not reconciled. `network_missing` and `network_mismatch`
+  exist in the taxonomy but no detector produces them yet.
+- `deployment_stalled`, `job_lease_expired`, `container_wrong_image` and
+  `container_wrong_network` are classified but have no detector in the pass.
 - Reconciliation never restarts a crashed container. A `RUNNING` deployment whose
   container exits is failed, not resurrected.
-- The pass is single-writer per worker. Two workers reconciling at once are safe
-  (the operations are idempotent) but the `reconcile_runs` table then has two
-  rows per interval.
+- A Docker daemon restart has not been executed on an isolated host, so the
+  client's behaviour during a real outage is only covered by the rule that an
+  unavailable engine resolves nothing.
+- The pass writes one `reconcile_runs` row per completed pass; a skipped pass
+  (lease held elsewhere) writes none, so the newest row can be older than 20
+  seconds without anything being wrong.
 
-## 9. Test coverage
+## 10. Test coverage
 
-| Behaviour | Test |
-|---|---|
-| Missing volume reported, row kept, no replacement created | `TestReconcileVolumesReportsMissingVolumeAndIsIdempotent` |
-| Three passes leave one report and one row | same test |
-| Restored volume resolves the report | same test |
-| Orphan volume reported and not deleted | `TestReconcileVolumesReportsOrphanAndMismatchWithoutDeleting` |
-| Volume labelled by another installation is not touched | same test |
-| A pass is recorded with real timings | `TestReconcileRunRecordIsPersisted` |
-| Finished job is not treated as a lost lease | production run, worker log free of `build lease lost` |
-| Lease reclaim and interrupted-build recovery | `internal/store` + worker paths, exercised in earlier milestones |
+| Behaviour | Test | Kind |
+|---|---|---|
+| Policy table is consistent; every automatic claim has an executor | `TestPolicyTableIsConsistent`, `TestAutomaticCodesHaveExecutors` | unit |
+| Unknown codes are never repaired | `TestUnknownCodeIsNeverRepaired` | unit |
+| Destructive codes stay manual | `TestDestructiveCodesAreManualOnly` | unit |
+| The automatic set does not grow silently | `TestSafeAutomaticSetIsSmall` | unit |
+| One open row per condition; re-observation increments; approval/manual status; verified resolution; new occurrence after return | `TestDriftLifecycleIsDeduplicatedAndClassified` | integration, PostgreSQL |
+| One pass at a time; lease expiry; owner renewal; release | `TestReconcileLeaseExcludesConcurrentWorkers` | integration, PostgreSQL |
+| Missing volume reported, row kept, no replacement created | `TestReconcileVolumesReportsMissingVolumeAndIsIdempotent` | integration, Docker |
+| Orphan volume reported and not deleted | `TestReconcileVolumesReportsOrphanAndMismatchWithoutDeleting` | integration, Docker |
+| A pass is recorded with real timings | `TestReconcileRunRecordIsPersisted` | integration, Docker |
+| Real installation: 8 open drifts → 5, three false positives gone, 5 manual | `GET /api/reconciliation` against the development database | runtime |
