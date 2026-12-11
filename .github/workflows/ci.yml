@@ -88,6 +88,17 @@ jobs:
           exit-code: "1"
           ignore-unfixed: false
           severity: HIGH,CRITICAL
+      - name: Frontend dependency scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: web/
+          scanners: vuln
+          include-dev-deps: true
+          format: table
+          exit-code: "1"
+          ignore-unfixed: false
+          severity: HIGH,CRITICAL
       - name: Upload SBOMs
         uses: actions/upload-artifact@v4
         with:

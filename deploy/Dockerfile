@@ -36,12 +36,16 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
  && printf '%s\n' "$VERSION" > /out/VERSION
 
 # ---- runtime -----------------------------------------------------------------
-FROM alpine:3.20
+FROM alpine:3.22
 # docker-cli: the worker runs `docker build` against the mounted engine socket.
 # docker-cli-buildx: BuildKit is the default builder; without the plugin every
 # build fails with "BuildKit is enabled but the buildx component is missing".
 # git: repository checkouts. ca-certificates: registries and providers.
-RUN apk add --no-cache ca-certificates docker-cli docker-cli-buildx git tzdata \
+# `apk upgrade` takes the current patch level of the base image. Without it the
+# image keeps whatever versions the tag was built with, and a HIGH CVE in musl,
+# busybox or libcrypto stays until the tag is rebuilt upstream.
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates docker-cli docker-cli-buildx git tzdata \
  && mkdir -p /var/lib/dockyard/build
 COPY --from=build /out/ /usr/local/bin/
 ENV DOCKYARD_ENV=production

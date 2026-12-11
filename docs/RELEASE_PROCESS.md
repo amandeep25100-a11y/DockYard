@@ -43,26 +43,58 @@ error and contains no packages. Component lists are deterministic; only
 
 ## 3. Vulnerability scanning
 
-**Go.** `govulncheck` reports only vulnerabilities reachable from Dockyard's
-code, which is the set that matters. It is installed with:
+Three scanners run, and each answers a different question. None of them is
+treated as a substitute for another.
 
-```bash
-go install golang.org/x/vuln/cmd/govulncheck@latest
-```
+| Scanner | Scope | Question it answers |
+|---|---|---|
+| `govulncheck` | Go packages Dockyard imports | Is a known Go vulnerability **reachable** from our code? |
+| Trivy image | The final production image: Alpine packages, the Go binaries, the base image | Does the artifact we ship contain a HIGH or CRITICAL known vulnerability? |
+| Trivy filesystem | `web/bun.lock`, including dev dependencies | Does the dashboard's committed dependency set contain one? |
 
-**Image.** CI runs `aquasecurity/trivy-action` against the built image with
-`severity: HIGH,CRITICAL` and `exit-code: 1`, so a high or critical finding fails
-the job. Trivy is not installed on the development host; a local release should
-run it in a container:
+**Severity policy.**
 
-```bash
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  aquasec/trivy:latest image --severity HIGH,CRITICAL dockyard/dockyard:local
-```
+| Severity | Rule |
+|---|---|
+| CRITICAL | Blocks the release. No exception exists in this repository |
+| HIGH | Blocks the release, with `--ignore-unfixed=false`: a fix that exists but is not applied is still a finding |
+| MEDIUM / LOW | Reported in the JSON artifact and reviewed; not a gate |
 
-**Frontend.** `bun audit` is not part of the pinned toolchain. The lockfile is
-included in the SBOM so a scanner can be pointed at it; this is a gap, listed in
-section 7.
+`scripts/release-check.sh` runs the image scan and the lockfile scan, writes
+`trivy-image.json` and `trivy-frontend.json`, and exits non-zero on a finding. A
+scanner that cannot run is recorded as `not_run` in the manifest, never as
+`pass`. CI runs the same scans with `aquasecurity/trivy-action@0.28.0` and
+`exit-code: 1`.
+
+**Go.** `govulncheck` reports reachable vulnerabilities. A scan that finds none
+still reports the modules it examined, and it does not prove that the dependency
+graph is free of known issues: Trivy found 11 HIGH findings in `x/crypto` that
+`govulncheck` did not flag as reachable. Both results are recorded, and the
+dependency was upgraded.
+
+**Image.** Trivy scans the built image, not the Dockerfile. The `Metadata`
+section of `trivy-image.json` records the image digest it actually scanned, so a
+result can be matched to a release.
+
+**Frontend.** `bun audit` is not part of the pinned toolchain, and the project is
+not switched to another package manager for that reason. Trivy reads the
+committed `web/bun.lock` directly (`type: bun`) and reports the same package
+versions the lockfile pins. `--include-dev-deps` adds the dev dependencies, which
+also ship in the type definitions but not in the bundle.
+
+**Scanner failure.** A missing or failing scanner sets `not_run` and the release
+does not claim a scan. That is a release blocker in practice: the operator sees
+`not_run` in the manifest.
+
+## 3.1 Findings fixed in this milestone
+
+| Finding | Where | Fix |
+|---|---|---|
+| 11 HIGH in `golang.org/x/crypto` v0.33.0 (CVE-2025-22869, CVE-2025-47913, CVE-2026-39828 … CVE-2026-56854) | `dockyard-api` binary in the image | Upgraded to v0.61.0; re-scan reports 0 |
+| `CVE-2026-107891` in musl 1.2.5-r3 | Alpine 3.20 base (end of life) | Base image moved to `alpine:3.22` |
+| 7 HIGH in busybox 1.37.0-r20 and libcrypto3/libssl3 3.5.9-r0 | Alpine 3.22 tag as published | `apk upgrade --no-cache` in the runtime stage takes the current patch level; re-scan reports 0 |
+
+No finding was suppressed, ignored or filtered by identifier.
 
 ## 4. Artifacts and integrity
 
@@ -98,30 +130,45 @@ Two independent builds have not been compared.
 
 ## 6. Results for this milestone
 
+`./scripts/release-check.sh` with Trivy 0.77.0 on the development host, commit
+`2964376`, exit status 0.
+
 | Check | Result |
 |---|---|
 | `gofmt -l cmd internal tests benchmarks` | no output |
-| `go build ./...` | pass |
-| `go vet ./...` | pass |
-| `go test ./internal/...` | pass |
-| `scripts/build-web.sh` | pass (638,365 B JS, 25,826 B CSS) |
+| `go build ./...`, `go vet ./...`, `go test ./internal/...` | pass |
+| `scripts/build-web.sh` | pass |
 | `docker compose config` | valid |
-| Image build | `sha256:a43500532e6a6026e5f2a5ffc7815a1c319ab24460c8cf8123dc54f4f09000b6` |
+| Image build | `sha256:6c388652312b4d43da34d667efe844e2a5413d2942fc63c9ed6ae49483f60678` |
 | SBOM | 20 Go modules, 9 frontend packages, 30 apk packages |
-| `govulncheck` before the upgrade | **8 reachable vulnerabilities** (pgx v5.7.2, x/text v0.22.0, Go 1.27.4 stdlib) |
-| `govulncheck` after the upgrade, Go 1.27.5 | **0 reachable vulnerabilities** |
-| Image CVE scan | not run locally (Trivy absent); CI job configured |
+| `govulncheck` (Go 1.27.5) | 0 reachable vulnerabilities |
+| Trivy image, HIGH/CRITICAL, unfixed included | **0** |
+| Trivy `web/bun.lock`, dev dependencies included | 9 packages, **0** |
+| Manifest | `image_scan_high_critical: pass`, `frontend_scan_high_critical: pass`, `trivy_version: 0.77.0` |
 
-The eight findings were fixed, not suppressed: `pgx` moved to v5.13.0 and
-`x/text` to v0.45.0, and the build image moved to `golang:1.27-alpine` so the
-standard-library fixes are included.
+The gate was checked in both directions on the same host: the scan of the
+outgoing `alpine:3.20` base image exited **1** with HIGH findings, and the scan of
+the current `dockyard/dockyard:local` exited **0**.
+
+### Scan history for the same image work
+
+| Scan | Result |
+|---|---|
+| First scan of `alpine:3.20` image, `x/crypto` v0.33.0 | 2 HIGH OS packages + 11 HIGH Go findings, base image end-of-life |
+| After `x/crypto` v0.61.0 | 7 HIGH OS packages, 0 Go findings |
+| After `alpine:3.22` | 7 HIGH OS packages (busybox, libcrypto3, libssl3), 0 Go findings |
+| After `apk upgrade --no-cache` in the runtime stage | **0 HIGH/CRITICAL** |
 
 ## 7. Known gaps
 
-- No artifact signing (cosign). Checksums and the image digest are the only
-  integrity evidence.
-- No local image CVE scan; the CI job is the only automated one.
-- No frontend dependency audit in the toolchain.
-- Reproducibility is not verified by rebuilding.
-- The CI workflow has not been executed on GitHub from this environment; the
-  commands it runs were executed locally.
+- **No artifact signing.** Checksums and the image digest are the only integrity
+  evidence; they do not prove who published the artifact.
+- **CI has not been executed.** The workflow is valid YAML and every command it
+  runs was executed locally, but no GitHub run exists. A YAML parse is not a CI
+  verification.
+- **Reproducibility is not verified** by an independent rebuild.
+- **The frontend scan covers the lockfile only.** A package that the lockfile
+  does not pin cannot be reported, and the scan does not inspect the built bundle.
+- **MEDIUM and LOW findings are not gated.** They are written to the JSON
+  artifacts and must be reviewed by a person; the current image had none at those
+  severities at the time of the run (the scan filter was HIGH and CRITICAL).

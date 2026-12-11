@@ -63,14 +63,54 @@ else
   echo "govulncheck is not installed; install it with: go install golang.org/x/vuln/cmd/govulncheck@latest"
 fi
 
+step "container image scan"
+IMAGE_SCAN="not_run"
+if command -v trivy >/dev/null 2>&1; then
+  TRIVY_VERSION="$(trivy --version | awk 'NR==1{print $2}')"
+  set +e
+  trivy image --quiet --severity HIGH,CRITICAL --ignore-unfixed=false \
+    --format json --output "$OUT/trivy-image.json" "$IMAGE"
+  SCAN_EXIT=$?
+  set -e
+  if [ "$SCAN_EXIT" -eq 0 ]; then
+    IMAGE_SCAN="pass"
+  else
+    IMAGE_SCAN="findings"
+  fi
+  echo "trivy $TRIVY_VERSION: $IMAGE_SCAN (HIGH/CRITICAL, unfixed included)"
+else
+  TRIVY_VERSION=""
+  echo "trivy is not installed; the image CVE scan did NOT run"
+fi
+
+step "frontend dependency scan"
+FRONTEND_SCAN="not_run"
+if command -v trivy >/dev/null 2>&1; then
+  set +e
+  trivy fs --quiet --scanners vuln --include-dev-deps --severity HIGH,CRITICAL \
+    --format json --output "$OUT/trivy-frontend.json" web/
+  FE_EXIT=$?
+  set -e
+  if [ "$FE_EXIT" -eq 0 ]; then FRONTEND_SCAN="pass"; else FRONTEND_SCAN="findings"; fi
+  echo "frontend lockfile: $FRONTEND_SCAN (web/bun.lock, dev dependencies included)"
+else
+  echo "trivy is not installed; the frontend scan did NOT run"
+fi
+
+if [ "$IMAGE_SCAN" = "findings" ] || [ "$FRONTEND_SCAN" = "findings" ]; then
+  echo "release blocked: HIGH or CRITICAL vulnerabilities were found" >&2
+  exit 1
+fi
+
 step "checksums"
-( cd "$OUT" && find sbom -type f -name '*.json' -print0 | sort -z | xargs -0 sha256sum > checksums.txt )
+( cd "$OUT" && find . -type f -name '*.json' -print0 | sort -z | xargs -0 sha256sum > checksums.txt )
 cat "$OUT/checksums.txt"
 
 step "manifest"
-python3 - "$OUT" "$IMAGE" "$IMAGE_ID" "$DIGEST" "$VERSION" "$COMMIT" "$SCAN_STATUS" <<'PY'
+python3 - "$OUT" "$IMAGE" "$IMAGE_ID" "$DIGEST" "$VERSION" "$COMMIT" "$SCAN_STATUS" \
+  "$IMAGE_SCAN" "$FRONTEND_SCAN" "${TRIVY_VERSION:-}" <<'PY'
 import json, os, sys
-out, image, image_id, digest, version, commit, scan = sys.argv[1:8]
+out, image, image_id, digest, version, commit, scan, image_scan, frontend_scan, trivy_version = sys.argv[1:11]
 manifest = {
     "version": version,
     "commit": commit,
@@ -78,6 +118,9 @@ manifest = {
     "image_id": image_id,
     "image_digest": digest or None,
     "govulncheck": scan,
+    "image_scan_high_critical": image_scan,
+    "frontend_scan_high_critical": frontend_scan,
+    "trivy_version": trivy_version or None,
     "artifacts": {},
 }
 for line in open(os.path.join(out, "checksums.txt")):

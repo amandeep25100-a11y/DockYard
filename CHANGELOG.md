@@ -3,6 +3,41 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — complete image and frontend vulnerability scanning
+
+The release gate now scans the artifact, not only the Go module graph. See
+[docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md).
+
+### Added
+
+- Trivy image scan at HIGH and CRITICAL with unfixed findings included, in
+  `scripts/release-check.sh` and in CI.
+- Trivy filesystem scan of the committed `web/bun.lock`, dev dependencies
+  included, in `scripts/release-check.sh` and in CI.
+- `image_scan_high_critical`, `frontend_scan_high_critical` and `trivy_version`
+  in the release manifest. A scanner that does not run is recorded as `not_run`,
+  never as `pass`.
+- A stated severity policy: CRITICAL and HIGH block the release, MEDIUM and LOW
+  are recorded and reviewed.
+
+### Fixed
+
+- 11 HIGH findings in `golang.org/x/crypto` v0.33.0 in the shipped binaries:
+  upgraded to v0.61.0. `govulncheck` had reported them as unreachable, which is a
+  different question from "the artifact contains a vulnerable library".
+- The runtime base image moved from end-of-life `alpine:3.20` to `alpine:3.22`,
+  and the runtime stage runs `apk upgrade --no-cache` to take the current patch
+  level. This removed 7 HIGH OS findings in busybox, libcrypto3 and libssl3.
+
+### Verified
+
+- `scripts/release-check.sh` with Trivy 0.77.0: image
+  `sha256:6c388652312b4d43da34d667efe844e2a5413d2942fc63c9ed6ae49483f60678`, 0
+  HIGH/CRITICAL in the image, 0 in 9 lockfile packages, `govulncheck` 0 reachable,
+  exit 0.
+- The gate was exercised in both directions: `alpine:3.20` exits 1 with HIGH
+  findings, the current image exits 0.
+
 ## [Unreleased] — policy-driven reconciliation
 
 Reconciliation now separates detection from repair and classifies every drift
