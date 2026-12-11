@@ -31,11 +31,11 @@ func run() error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	key, err := secrets.LoadKeyFile(cfg.EncryptionKeyFile)
+	ring, err := secrets.LoadKeyring(cfg.EncryptionKeyFile)
 	if err != nil {
 		return err
 	}
-	box, err := secrets.New(key)
+	box, err := secrets.NewBox(ring)
 	if err != nil {
 		return err
 	}

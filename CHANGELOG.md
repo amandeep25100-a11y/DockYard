@@ -3,6 +3,36 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — versioned encryption and master-key rotation
+
+Secrets can now be re-encrypted under a new master key without downtime, and a
+missing key fails closed instead of leaving data unreadable or exposed. See
+[docs/SECRETS_MANAGEMENT.md](docs/SECRETS_MANAGEMENT.md).
+
+### Added
+
+- Ciphertext envelope `\x89DKY | format | key version | nonce | ciphertext`.
+  The key version travels with the record, so it survives a backup and restore.
+  Records written before this change (`nonce||ciphertext`) still decrypt as key
+  version 1; there is no plaintext fallback.
+- `internal/secrets/keyring.go`: a keyring with one active key and any number of
+  older keys. The original single-key file loads as version 1, so existing
+  installations keep working.
+- `internal/store/keys.go`: version counts, a bounded compare-and-set
+  re-encryption pass, and a full decrypt verification.
+- `cmd/dockyard-keys`: `status`, `verify`, `add`, `rewrite`, `retire`. Rotation
+  progress is recorded in `platform_settings`; no key material or plaintext is
+  logged.
+- `docs/SECRETS_MANAGEMENT.md`.
+
+### Verified
+
+- With a running API, a secret was written as version 1, rotated to version 2
+  with the service restarted on the new keyring, read back unchanged, and a new
+  secret was written as version 2. With only the old key the API returned a
+  generic 500 and left the rows intact. Rotating back to version 1 restored the
+  original single-key file as the only requirement.
+
 ## [Unreleased] — production git deployment lifecycle
 
 A real Git repository was deployed, redeployed and rolled back through the

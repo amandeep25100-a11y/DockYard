@@ -31,6 +31,8 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
       -o /out/dockyard-worker ./cmd/dockyard-worker \
  && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
       -o /out/dockyard-proxy ./cmd/dockyard-proxy \
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/dockyard-keys ./cmd/dockyard-keys \
  && printf '%s\n' "$VERSION" > /out/VERSION
 
 # ---- runtime -----------------------------------------------------------------
