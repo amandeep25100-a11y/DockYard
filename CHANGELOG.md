@@ -3,6 +3,41 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — SBOM and release vulnerability scanning
+
+Every release now produces a CycloneDX SBOM for the Go modules, the dashboard
+packages and the production image, and a reachable-vulnerability scan gates the
+build. See [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) and the re-audit in
+[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+### Added
+
+- `scripts/sbom.sh`: three CycloneDX 1.5 documents from `go list -m`, the
+  dashboard lockfile and `apk info` inside the image. No component is invented.
+- `scripts/release-check.sh`: formatting, build, vet, unit tests, dashboard,
+  compose config, image build, SBOM, `govulncheck`, checksums and a manifest with
+  the image id and digest.
+- A `security` CI job: `govulncheck`, image build, SBOM, Trivy scan at HIGH and
+  CRITICAL, SBOM artifact upload.
+- `docs/RELEASE_PROCESS.md` and a dated re-audit section in
+  `docs/THREAT_MODEL.md` with evidence per threat and the accepted risks.
+
+### Fixed
+
+- `govulncheck` found 8 reachable vulnerabilities. `github.com/jackc/pgx/v5`
+  moved from v5.7.2 to v5.13.0 and `golang.org/x/text` from v0.22.0 to v0.45.0.
+  The build image moved to `golang:1.27-alpine` for the standard-library fixes.
+  The re-scan with Go 1.27.5 reports 0 reachable vulnerabilities.
+
+### Verified
+
+- `scripts/release-check.sh` completed: image
+  `sha256:a43500532e6a6026e5f2a5ffc7815a1c319ab24460c8cf8123dc54f4f09000b6`,
+  SBOMs with 20 Go modules, 9 frontend packages and 30 apk packages, checksums
+  and a manifest.
+- The image CVE scan was not run locally (Trivy is not installed); the CI job is
+  configured and was not executed from this environment.
+
 ## [Unreleased] — resource governance and capacity reporting
 
 Builds are scheduled fairly, the queue is bounded, and a full disk stops new
