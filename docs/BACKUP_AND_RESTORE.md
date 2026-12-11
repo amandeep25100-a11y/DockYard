@@ -91,11 +91,75 @@ Against the running PostgreSQL container on this host:
 | Scheduled/retention policy | **not implemented** |
 | Off-host storage | **not implemented** — write the output directory to your own remote storage |
 
+## Application volumes
+
+A managed volume is backed up separately from the database, because its data
+lives in Docker, not in PostgreSQL.
+
+```bash
+# Copy a volume while the application runs (crash-consistent, not app-consistent)
+./scripts/volume-backup.sh --volume dockyard-vol-my-app-data --output /var/backups/dockyard
+
+# Stop one container for the copy, then start it again
+./scripts/volume-backup.sh --volume dockyard-vol-my-app-data \
+  --output /var/backups/dockyard --pause-container my-app-3-api
+
+# Restore into a NEW managed volume (create it first in the Storage tab)
+./scripts/volume-restore.sh --backup /var/backups/dockyard/volume-....tar.gz \
+  --target dockyard-vol-my-app-data-restored
+```
+
+Each backup writes three files: the `.tar.gz` archive, a `.json` manifest (backup
+id, volume, labels, format version, checksum, size, entry count, consistency
+mode) and the archive's `.sha256`. The archive is written to a `.partial` name
+and renamed only after the checksum is computed, so an interrupted run never
+leaves a file that looks complete.
+
+### Consistency
+
+An ordinary copy of a live filesystem is **crash-consistent, not
+application-consistent**: a database or an application writing during the copy
+can leave a torn file. The manifest records `consistency: live` for that case.
+`--pause-container` stops one container for the duration of the copy and records
+`consistency: paused`; that is the strongest guarantee the tool offers. It does
+not coordinate several services, and it does not flush application buffers.
+
+### Restore safety
+
+- The checksum is verified before the archive is read.
+- Every entry is listed first. Absolute paths and `..` segments are refused.
+- Symlinks are inspected: a link to an absolute path or one that escapes the
+  volume is refused.
+- The archive is extracted to a host temporary directory, so a bad archive cannot
+  write into the volume.
+- The target must be a Dockyard-managed volume (ownership label present).
+- A non-empty target is refused unless `--overwrite` is passed.
+- The source volume is never modified. Restore into a new volume by default.
+
+### Verified on 11 December 2026
+
+| Check | Result |
+|---|---|
+| Back up a volume with nested files, a symlink and mode 640 | **verified** — archive, manifest and checksum written |
+| Restore into a new managed volume | **verified** — contents, mode `640` and the relative symlink match |
+| Original volume unchanged | **verified** |
+| Restore into a non-empty volume without `--overwrite` | **verified** — refused |
+| Corrupt archive | **verified** — refused by checksum |
+| Archive with a `../` entry | **verified** — refused, nothing written |
+| Archive with a symlink to `/etc/passwd` | **verified** — refused, nothing written |
+| Interrupted backup | **not exercised** — the `.partial` rename is the guard |
+| Interrupted restore | **not exercised** — the target may be partially filled; the script exits non-zero |
+| Backup with `--pause-container` | **not exercised** |
+
 ## Limitations
 
-- **No application-volume backup.** Dockyard does not manage named volumes yet,
-  so there is no volume data to include. Do not describe a database backup as a
-  full platform backup until that exists.
+- **Two separate backups.** The database and each application volume are backed
+  up by different commands. A full platform backup is both, plus the master key.
+- **No scheduling or retention for volumes.** Nothing deletes old volume
+  archives.
+- **No volume backup metadata in the database.** The manifest file is the record;
+  the Storage tab shows `last_backup_at` only when a backup tool sets it, which
+  the current scripts do not.
 - **No retention or scheduling.** Nothing deletes old archives, and nothing
   runs a backup on a timer. Use cron or systemd timers and your own retention
   policy. The scripts never delete the only archive.

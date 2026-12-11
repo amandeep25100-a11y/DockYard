@@ -3,6 +3,24 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — application volume backup and restore
+
+### Added
+
+- `scripts/volume-backup.sh`: copies a managed volume through a read-only helper
+  container, writes a `.tar.gz`, a `.json` manifest and a `.sha256`, and records
+  whether the copy was `live` or `paused`. The archive is renamed from
+  `.partial` only after the checksum exists.
+- `scripts/volume-restore.sh`: verifies the checksum, lists every entry, refuses
+  absolute paths, `..` segments and escaping symlinks, extracts to a host
+  temporary directory, and refuses a non-empty target without `--overwrite`.
+- Integration tests run both scripts against real Docker volumes: contents,
+  file mode and symlink survive a restore, the source is unchanged, and corrupt,
+  traversal and symlink-escape archives are refused with nothing written.
+- [docs/BACKUP_AND_RESTORE.md](docs/BACKUP_AND_RESTORE.md) documents the
+  consistency guarantee honestly: a live copy is crash-consistent, not
+  application-consistent.
+
 ## [Unreleased] — managed persistent volumes
 
 Applications can now keep data across redeployment, rollback and restarts.
