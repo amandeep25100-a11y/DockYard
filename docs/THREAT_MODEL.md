@@ -124,3 +124,71 @@ without evidence is marked as unverified rather than assumed.
 | No 2FA | Not requested; adds an enrolment flow | Argon2id, rate limiting, CSRF | Revisit before exposing to the internet |
 | No artifact signing | cosign is not part of the toolchain | Checksums and image digest in the manifest | Add when a registry is used |
 | Image CVE scan only in CI | Trivy is not installed on the development host | CI job fails on HIGH or CRITICAL | Run locally before a release |
+
+## Tenant isolation review — December 2026
+
+### What was audited
+
+Every store method and every authenticated handler that returns or changes
+tenant-owned data: projects, deployments, services, containers, managed volumes,
+secret environment variables, logs, build jobs, repair proposals, reconciliation
+runs and drift, audit logs and administrative endpoints.
+
+### A real leak, found and fixed
+
+`GET /api/reconciliation`, `GET /api/infrastructure` (the `drift` field) and
+`GET /api/drift` listed drift rows from **every** organization, and any
+authenticated user can call them. Drift rows name projects, container names and
+volume names.
+
+- **Severity:** low data exposure, high embarrassment: the resource names of
+  another tenant were readable, but no value, secret or file.
+- **Fix:** `drift_reports.org_id` (migration `0013`), filled from the project at
+  observation time. The three endpoints filter by the caller's organization.
+  Installation-level rows (the Docker engine, a resource whose project was
+  deleted) have `org_id IS NULL`, are counted as `counts.installation`, and are
+  never listed to a tenant.
+- **Verification:** `TestDriftIsScopedToTheOrganization` on real PostgreSQL: a
+  drift created for organization A is absent from B's list and B's count, an
+  installation-level row is listed to neither, and A still sees its own row.
+
+### Queries reviewed and their enforcement
+
+| Area | Enforcement | Test |
+|---|---|---|
+| Projects, deployments, services | `ProjectForOrg`, `DeploymentForOrg`, `ListProjects(orgID)` | `TestTenantIsolation` |
+| Containers and metrics | `LiveContainers(orgID)`, `LatestMetrics` on org-scoped ids | `TestTenantIsolation` (indirect) |
+| Secret environment variables | Only reachable through a project resolved by `ProjectForOrg`; values are decrypted per record | Runtime: acceptance script reads the secret through the API |
+| Managed volumes | `ManagedVolumeForProject(projectID, id)`; the project is resolved first | `TestReconcileVolumesReportsOrphanAndMismatchWithoutDeleting` |
+| Build jobs and worker paths | Deliberately installation-wide (a worker serves every tenant); they expose no tenant data over HTTP | worker tests |
+| Repair proposals | `ProposalsForProject(projectID)`; the project is resolved first | proposal tests |
+| Reconciliation and drift | `drift_reports.org_id`, filtered in every endpoint | `TestDriftIsScopedToTheOrganization` |
+| Audit logs | `ListAuditLogs(orgID)` | `TestTenantIsolation` (indirect) |
+| Backups | Scripts, operator-only, not reachable through the API | `volume_backup_test.go` |
+
+### Row-level security: evaluated, not implemented
+
+**Decision: no RLS in this milestone.** The reasons are concrete:
+
+1. **Connection pooling.** `pgxpool` reuses connections. RLS needs a tenant
+   context per transaction (`SET LOCAL`) and a guaranteed reset. A `SET` that
+   leaks into the next borrower silently grants one tenant another's rows, which
+   is worse than the current failure mode (a missing filter, caught by tests).
+2. **One role for API and worker.** The worker legitimately reads and writes
+   across all organizations. It would need a bypass role, and a bypass role is
+   exactly what a compromised API process would try to reach.
+3. **Administrative and migration paths** run as the table owner, which bypasses
+   RLS unless `FORCE ROW LEVEL SECURITY` is used; enabling that breaks migrations.
+4. **Partial coverage is misleading.** Policies on some tables and not others
+   give the appearance of a boundary without the guarantee.
+
+A correct implementation needs a dedicated database role per mode, a transaction
+wrapper on every query, and a test that a missing context is denied. That is a
+separate project, and it is listed as remaining work.
+
+### Residual risk
+
+A new query that forgets the organization filter exposes tenant data. The
+controls are: the review above, the integration tests, and the rule that handlers
+resolve the project or organization first and pass the id to the store. This is
+mitigation, not a proven boundary.

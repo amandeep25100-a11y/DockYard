@@ -46,7 +46,7 @@ func TestDriftLifecycleIsDeduplicatedAndClassified(t *testing.T) {
 		t.Fatalf("a repeated observation created a duplicate row (created=%v id1=%d id2=%d)", created, id1, id2)
 	}
 
-	views, err := st.OpenDriftViews(ctx, 500)
+	views, err := st.OpenDriftViews(ctx, org.ID, 500)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestDriftLifecycleIsDeduplicatedAndClassified(t *testing.T) {
 	if _, _, err := st.ObserveDrift(ctx, store.Finding{Code: reconcile.VolumeOrphan, Resource: vol}); err != nil {
 		t.Fatalf("observe volume: %v", err)
 	}
-	for _, v := range mustViews(t, st, ctx) {
+	for _, v := range mustViews(t, st, ctx, org.ID) {
 		if v.Resource == vol {
 			if v.Status != string(reconcile.StatusManualRequired) {
 				t.Fatalf("manual-only drift status = %q", v.Status)
@@ -91,7 +91,7 @@ func TestDriftLifecycleIsDeduplicatedAndClassified(t *testing.T) {
 	if err := st.ResolveDriftVerified(ctx, reconcile.ContainerMissing, missing); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	for _, v := range mustViews(t, st, ctx) {
+	for _, v := range mustViews(t, st, ctx, org.ID) {
 		if v.Resource == missing {
 			t.Fatal("a resolved drift is still open")
 		}
@@ -115,9 +115,9 @@ func TestDriftLifecycleIsDeduplicatedAndClassified(t *testing.T) {
 	}
 }
 
-func mustViews(t *testing.T, st *store.Store, ctx context.Context) []store.DriftView {
+func mustViews(t *testing.T, st *store.Store, ctx context.Context, orgID string) []store.DriftView {
 	t.Helper()
-	v, err := st.OpenDriftViews(ctx, 500)
+	v, err := st.OpenDriftViews(ctx, orgID, 500)
 	if err != nil {
 		t.Fatalf("list drifts: %v", err)
 	}
@@ -152,4 +152,74 @@ func TestReconcileLeaseExcludesConcurrentWorkers(t *testing.T) {
 		t.Fatalf("acquire after release: ok=%v err=%v", ok, err)
 	}
 	_ = st.ReleaseReconcileLease(ctx, name, "worker-b")
+}
+
+// Drift names projects, containers and volumes, so it is tenant data. The
+// reconciliation endpoint is open to any authenticated user; this test proves
+// that one organization cannot see another organization's drift.
+func TestDriftIsScopedToTheOrganization(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	ns := fmt.Sprintf("%d", time.Now().UnixNano()%1e9)
+
+	userA, orgA := user(t, st, ns, "scopea")
+	_, orgB := user(t, st, ns, "scopeb")
+	pA := project(t, st, orgA, userA, ns, "scopea")
+	defer func() {
+		_, _ = st.Pool().Exec(context.Background(),
+			`DELETE FROM drift_reports WHERE detail->>'resource' LIKE $1`, "itest-"+ns+"%")
+	}()
+
+	res := "itest-" + ns + "-container"
+	if _, _, err := st.ObserveDrift(ctx, store.Finding{
+		Code: reconcile.ContainerMissing, Resource: res, ProjectID: pA.ID,
+	}); err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	// An installation-level condition has no tenant and must not be listed.
+	inst := "itest-" + ns + "-engine"
+	if _, _, err := st.ObserveDrift(ctx, store.Finding{
+		Code: reconcile.VolumeOrphan, Resource: inst,
+	}); err != nil {
+		t.Fatalf("observe installation drift: %v", err)
+	}
+
+	for _, v := range mustViews(t, st, ctx, orgA.ID) {
+		if v.Resource == inst {
+			t.Fatal("an installation-level drift was listed to a tenant")
+		}
+	}
+	for _, v := range mustViews(t, st, ctx, orgB.ID) {
+		if v.Resource == res || v.Resource == inst {
+			t.Fatalf("organization B sees %q, which belongs to organization A or to the installation", v.Resource)
+		}
+	}
+	countsB, err := st.DriftCounts(ctx, orgB.ID)
+	if err != nil {
+		t.Fatalf("counts B: %v", err)
+	}
+	if countsB.Open != 0 {
+		t.Fatalf("organization B sees %d open drifts", countsB.Open)
+	}
+	countsA, err := st.DriftCounts(ctx, orgA.ID)
+	if err != nil {
+		t.Fatalf("counts A: %v", err)
+	}
+	if countsA.Open != 1 {
+		t.Fatalf("organization A sees %d open drifts, want 1", countsA.Open)
+	}
+	n, err := st.InstallationDriftCount(ctx)
+	if err != nil {
+		t.Fatalf("installation count: %v", err)
+	}
+	if n < 1 {
+		t.Fatal("the installation-level drift is not counted")
+	}
+	all, err := st.DriftCountsAll(ctx)
+	if err != nil {
+		t.Fatalf("all counts: %v", err)
+	}
+	if all.Open < 2 {
+		t.Fatalf("global count %d, want at least 2", all.Open)
+	}
 }

@@ -3,6 +3,22 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — tenant isolation
+
+### Fixed
+
+- `GET /api/reconciliation`, `GET /api/infrastructure` (the `drift` field) and
+  `GET /api/drift` returned drift from every organization to any authenticated
+  user. Drift rows name projects, containers and volumes. `drift_reports.org_id`
+  now scopes them; installation-level rows are counted, never listed to a tenant.
+- Verified with `TestDriftIsScopedToTheOrganization` on real PostgreSQL.
+
+### Documented
+
+- `docs/THREAT_MODEL.md`: the audit of tenant-scoped queries, the leak above, and
+  a decision not to use PostgreSQL RLS with the reasons (connection pooling,
+  cross-tenant worker role, migrations) and the residual risk.
+
 ## [Unreleased] — complete image and frontend vulnerability scanning
 
 The release gate now scans the artifact, not only the Go module graph. See

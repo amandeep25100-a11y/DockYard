@@ -218,10 +218,13 @@ func (s *Store) ResolveProjectDrifts(ctx context.Context, projectID string, kind
 		      SELECT id::text FROM deployments WHERE project_id=$1::uuid)`, projectID, kinds)
 }
 
-func (s *Store) OpenDrifts(ctx context.Context, limit int) ([]Drift, error) {
+// OpenDrifts lists open drift of one organization. Installation-level rows are
+// not listed, because they can name another tenant's resources.
+func (s *Store) OpenDrifts(ctx context.Context, orgID string, limit int) ([]Drift, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, kind, detail, detected_at FROM drift_reports
-		WHERE resolved_at IS NULL ORDER BY detected_at DESC LIMIT $1`, clamp(limit, 1, 200))
+		WHERE resolved_at IS NULL AND org_id = NULLIF($2,'')::uuid
+		ORDER BY detected_at DESC LIMIT $1`, clamp(limit, 1, 200), orgID)
 	if err != nil {
 		return nil, err
 	}

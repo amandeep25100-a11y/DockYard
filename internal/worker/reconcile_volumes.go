@@ -158,7 +158,7 @@ func (w *Worker) ReconcileOnce(ctx context.Context) store.ReconcileRun {
 	}
 	run.VolumesChecked = len(obs.dbVolumes)
 
-	counts, err := w.st.DriftCounts(ctx)
+	counts, err := w.st.DriftCountsAll(ctx)
 	if err == nil {
 		run.DriftsOpen = counts.Open
 		run.DriftsCritical = counts.Critical

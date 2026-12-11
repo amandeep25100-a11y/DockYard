@@ -46,6 +46,9 @@ type DriftCounts struct {
 	Manual   int `json:"manual_required"`
 	Warning  int `json:"warning"`
 	Info     int `json:"info"`
+	// Installation counts open drifts that belong to no tenant (the engine, or a
+	// resource whose project was deleted). It is a count, never a list.
+	Installation int `json:"installation"`
 }
 
 const driftViewColumns = `id, code, kind, severity, policy_class, status,
@@ -103,8 +106,9 @@ func (s *Store) ObserveDrift(ctx context.Context, f Finding) (int64, bool, error
 	var created bool
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO drift_reports (kind, code, detail, severity, policy_class, status,
-			last_observed_at, observations, recommended_action, manual_reason)
-		VALUES ($1,$1,$2,$3,$4,$5,now(),1,$6,$7)
+			last_observed_at, observations, recommended_action, manual_reason, org_id)
+		VALUES ($1,$1,$2,$3,$4,$5,now(),1,$6,$7,
+			(SELECT org_id FROM projects WHERE id = NULLIF($8,'')::uuid))
 		ON CONFLICT (kind, (detail->>'resource')) WHERE resolved_at IS NULL
 		DO UPDATE SET
 			detail = EXCLUDED.detail,
@@ -121,7 +125,7 @@ func (s *Store) ObserveDrift(ctx context.Context, f Finding) (int64, bool, error
 				THEN drift_reports.status ELSE EXCLUDED.status END
 		RETURNING id, (xmax = 0) AS created`,
 		string(f.Code), detail, string(decision.Severity), string(decision.Class),
-		initialStatus(decision), decision.Recommended, manualReason).Scan(&id, &created)
+		initialStatus(decision), decision.Recommended, manualReason, f.ProjectID).Scan(&id, &created)
 	return id, created, err
 }
 
@@ -153,13 +157,15 @@ func (s *Store) SetDriftStatus(ctx context.Context, id int64, status string, rea
 	return err
 }
 
-// OpenDriftViews lists open drifts, most severe first.
-func (s *Store) OpenDriftViews(ctx context.Context, limit int) ([]DriftView, error) {
+// OpenDriftViews lists open drifts of one organization, most severe first.
+// Installation-level rows (org_id NULL) are not listed: they can name another
+// tenant's resources.
+func (s *Store) OpenDriftViews(ctx context.Context, orgID string, limit int) ([]DriftView, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+driftViewColumns+` FROM drift_reports
-		WHERE resolved_at IS NULL
+		WHERE resolved_at IS NULL AND org_id = NULLIF($2,'')::uuid
 		ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
 		         last_observed_at DESC
-		LIMIT $1`, clamp(limit, 1, 500))
+		LIMIT $1`, clamp(limit, 1, 500), orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +181,34 @@ func (s *Store) OpenDriftViews(ctx context.Context, limit int) ([]DriftView, err
 	return out, rows.Err()
 }
 
-// DriftCounts returns the open drift summary.
-func (s *Store) DriftCounts(ctx context.Context) (DriftCounts, error) {
+// DriftCounts returns the open drift summary for one organization.
+func (s *Store) DriftCounts(ctx context.Context, orgID string) (DriftCounts, error) {
+	var c DriftCounts
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*),
+		       count(*) FILTER (WHERE severity='critical'),
+		       count(*) FILTER (WHERE status='awaiting_approval'),
+		       count(*) FILTER (WHERE status='manual_required'),
+		       count(*) FILTER (WHERE severity='warning'),
+		       count(*) FILTER (WHERE severity='info')
+		FROM drift_reports WHERE resolved_at IS NULL AND org_id = NULLIF($1,'')::uuid`, orgID).
+		Scan(&c.Open, &c.Critical, &c.Approval, &c.Manual, &c.Warning, &c.Info)
+	return c, err
+}
+
+// InstallationDriftCount is the number of open drifts with no organization. It
+// is reported as a count so an operator sees that something needs attention
+// without a tenant learning another tenant's resource names.
+func (s *Store) InstallationDriftCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM drift_reports WHERE resolved_at IS NULL AND org_id IS NULL`).Scan(&n)
+	return n, err
+}
+
+// DriftCountsAll counts every open drift, for the reconciliation run record.
+// It is not used to answer a tenant request.
+func (s *Store) DriftCountsAll(ctx context.Context) (DriftCounts, error) {
 	var c DriftCounts
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*),

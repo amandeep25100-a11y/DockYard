@@ -488,6 +488,7 @@ export interface DriftCounts {
   manual_required: number;
   warning: number;
   info: number;
+  installation: number;
 }
 
 export interface ReconciliationView {

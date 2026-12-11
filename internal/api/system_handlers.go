@@ -120,7 +120,7 @@ func (s *Server) infrastructure(w http.ResponseWriter, r *http.Request) {
 	metrics, _ := s.St.LatestMetrics(r.Context(), ids)
 	workers, _ := s.St.WorkerPresence(r.Context())
 	queue, _ := s.St.QueueDepth(r.Context())
-	drift, _ := s.St.OpenDrifts(r.Context(), 50)
+	drift, _ := s.St.OpenDrifts(r.Context(), orgID, 50)
 	disk := diskUsage("/")
 	active, _ := s.St.ActiveJobCount(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -207,7 +207,12 @@ func (s *Server) auditLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) drift(w http.ResponseWriter, r *http.Request) {
-	items, err := s.St.OpenDrifts(r.Context(), 100)
+	orgID, _, oerr := s.orgFor(r)
+	if oerr != nil {
+		forbidden(w, "forbidden", "no workspace available for this account")
+		return
+	}
+	items, err := s.St.OpenDrifts(r.Context(), orgID, 100)
 	if err != nil {
 		serverErr(w, s.Log, "drift", err)
 		return
@@ -325,12 +330,17 @@ func (s *Server) reconciliation(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, s.Log, "read reconciliation runs", err)
 		return
 	}
-	counts, err := s.St.DriftCounts(ctx)
+	orgID, _, oerr := s.orgFor(r)
+	if oerr != nil {
+		forbidden(w, "forbidden", "no workspace available for this account")
+		return
+	}
+	counts, err := s.St.DriftCounts(ctx, orgID)
 	if err != nil {
 		serverErr(w, s.Log, "count drift", err)
 		return
 	}
-	drifts, err := s.St.OpenDriftViews(ctx, 100)
+	drifts, err := s.St.OpenDriftViews(ctx, orgID, 100)
 	if err != nil {
 		serverErr(w, s.Log, "list drift", err)
 		return
@@ -341,6 +351,8 @@ func (s *Server) reconciliation(w http.ResponseWriter, r *http.Request) {
 	}
 	// A pass that ran is not the same as a healthy installation. The state is
 	// derived from the last pass result and the open drift, and it says which.
+	installation, _ := s.St.InstallationDriftCount(ctx)
+	counts.Installation = installation
 	state, reason := reconciliationHealth(last, counts)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"state":      state,
@@ -367,6 +379,10 @@ func reconciliationHealth(last store.ReconcileRun, c store.DriftCounts) (string,
 		return "degraded", fmt.Sprintf("%d critical drift(s) are open", c.Critical)
 	case c.Manual > 0:
 		return "degraded", fmt.Sprintf("%d drift(s) need a person", c.Manual)
+	case c.Installation > 0:
+		// The rows are not listed to a tenant, but the condition is real and the
+		// installation is not healthy. Saying "healthy" here was a false report.
+		return "degraded", fmt.Sprintf("%d installation-level drift(s) need a person", c.Installation)
 	case c.Open > 0:
 		return "degraded", fmt.Sprintf("%d drift(s) are waiting for approval or information", c.Open)
 	default:
