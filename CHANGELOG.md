@@ -3,6 +3,27 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — complete production acceptance suite
+
+`scripts/acceptance.sh` runs the production Compose stack end to end and fails on
+the first wrong result. See the run log in the milestone report.
+
+### Added
+
+- `scripts/acceptance.sh`: clean install and health checks; first administrator
+  and closed registration; a real Git repository over HTTP; a project, a managed
+  volume and a service; deploy v1, redeploy v2 and rollback with the volume
+  marker intact and exactly one container running; a secret written and read
+  back while the stored ciphertext stays encrypted and the listing stays masked;
+  master-key rotation with the ciphertext moving from version 1 to version 2 and
+  the value still readable; a worker restart in the middle of a deployment; a
+  reconciliation pass; a database backup, restore into an isolated database and
+  decryption of the restored rows; a volume backup and restore into a new managed
+  volume with the source unchanged; then teardown, including the application
+  containers and managed volumes that Compose does not own.
+- The run restores the operator keyring it rotated and refuses to run under the
+  production Compose project name.
+
 ## [Unreleased] — SBOM and release vulnerability scanning
 
 Every release now produces a CycloneDX SBOM for the Go modules, the dashboard

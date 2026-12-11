@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# Complete production acceptance run.
+#
+#   ./scripts/acceptance.sh
+#
+# It starts the real production Compose stack under its own project name, deploys
+# a real Git repository through the real proxy, proves that a managed volume
+# keeps its data across redeploy and rollback, rotates the master key, restarts
+# the worker during a deployment, backs up and restores both the database and the
+# volume, and tears everything down.
+#
+# It refuses to run against the production project name: the teardown removes
+# the stack's volumes, which is only acceptable for a test installation.
+#
+# The account, password and secret value below are fixed test fixtures in a
+# database that is deleted at the end. They are not credentials for any real
+# installation and grant nothing outside this run.
+#
+# It does not restart the Docker daemon, does not scan the image for CVEs (that
+# is the CI security job) and does not push or publish anything.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+export PATH="$ROOT/.toolchain/go/bin:$PATH"
+
+PROJECT="${DOCKYARD_ACCEPT_PROJECT:-dockyard-accept}"
+if [ "$PROJECT" = "dockyard" ]; then
+  echo "refusing: $PROJECT is the production Compose project; this run deletes its volumes" >&2
+  exit 2
+fi
+COMPOSE=(docker compose -p "$PROJECT" -f deploy/compose.production.yml)
+WORK="$(mktemp -d /tmp/dockyard-accept.XXXXXX)"
+JAR="$WORK/jar"
+GIT_PORT="${DOCKYARD_ACCEPT_GIT_PORT:-18099}"
+GIT_SERVER_PID=""
+
+# Ports and credentials come from the same file the stack uses.
+set -a
+# shellcheck disable=SC1091
+. deploy/.env
+set +a
+API="http://${DOCKYARD_API_ADDR}"
+PROXY="http://${DOCKYARD_PROXY_ADDR}"
+PG_CONTAINER="${PROJECT}-postgres-1"
+PG_PORT="${POSTGRES_PORT:-55432}"
+PUBLIC_HOST="${DOCKYARD_PUBLIC_HOST:-localhost}"
+
+step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
+ok()   { printf '   ok: %s\n' "$1"; }
+
+cleanup() {
+  local status=$?
+  if [ -n "$GIT_SERVER_PID" ]; then kill "$GIT_SERVER_PID" 2>/dev/null || true; fi
+  if [ "${DOCKYARD_ACCEPT_KEEP:-0}" = "1" ]; then
+    echo "keeping the stack and $WORK for inspection"
+  else
+    "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
+    # Application containers are not Compose services. Remove this run's own
+    # containers by label first, then the managed volume they mount; a volume
+    # still attached to a container cannot be removed.
+    for c in $(docker ps -aq --filter "label=dockyard.project=${SLUG:-acceptance}"); do
+      docker rm -f "$c" >/dev/null 2>&1 || true
+    done
+    for v in $(docker volume ls --format '{{.Name}}' --filter name=dockyard-vol-acceptance); do
+      docker volume rm "$v" >/dev/null 2>&1 || true
+    done
+    if [ -f "$WORK/keyring.orig" ]; then
+      cp "$WORK/keyring.orig" deploy/secrets/encryption.key
+    fi
+    rm -rf "$WORK"
+  fi
+  exit $status
+}
+trap cleanup EXIT
+
+json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+
+wait_http() { # url, seconds
+  for _ in $(seq 1 "$2"); do
+    if curl -fsS -o /dev/null "$1" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+wait_state() { # deployment id, wanted state, seconds
+  local id=$1 want=$2 limit=$3 state
+  for _ in $(seq 1 $((limit / 3))); do
+    state=$(curl -sS -b "$JAR" "$API/api/deployments/$id" | json 'd.get("deployment",d)["state"]')
+    [ "$state" = "$want" ] && return 0
+    case "$state" in FAILED|CANCELLED|STOPPED) echo "   deployment $id ended in $state"; return 1 ;; esac
+    sleep 3
+  done
+  echo "   deployment $id still $state after ${limit}s"
+  return 1
+}
+
+deploy() { # project id -> deployment id
+  curl -sS -b "$JAR" -X POST "$API/api/projects/$1/deployments" \
+    -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" -d '{}' | json 'd["id"]'
+}
+
+app_curl() { curl -sS -H "Host: $1.$PUBLIC_HOST" "$PROXY/"; }
+
+# ---------------------------------------------------------------------------
+# The keyring is mounted read-only into the containers, so rotation runs on the
+# host. The original file is restored at the end: this run must not leave the
+# operator's keyring changed.
+cp deploy/secrets/encryption.key "$WORK/keyring.orig"
+
+step "1. clean production installation"
+"${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
+"${COMPOSE[@]}" up -d >/dev/null
+wait_http "$API/healthz" 90 || fail "API did not become healthy"
+for svc in api worker proxy postgres; do
+  health=""
+  for _ in $(seq 1 90); do
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "${PROJECT}-${svc}-1" 2>/dev/null || echo missing)
+    [ "$health" = "healthy" ] && break
+    sleep 1
+  done
+  [ "$health" = "healthy" ] || fail "$svc is $health"
+  ok "$svc healthy"
+done
+
+# ---------------------------------------------------------------------------
+step "2. first administrator, then registration is closed"
+curl -sS -c "$JAR" -X POST "$API/api/auth/register" -H 'Content-Type: application/json' \
+  -d '{"email":"accept@example.test","username":"accept","password":"acceptance-password-1","display_name":"Acceptance"}' \
+  -o "$WORK/register.json" -w '%{http_code}' >"$WORK/register.code"
+[ "$(cat "$WORK/register.code")" = "200" ] || fail "first registration returned $(cat "$WORK/register.code")"
+ok "first administrator created"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$API/api/auth/register" -H 'Content-Type: application/json' \
+  -d '{"email":"second@example.test","username":"second","password":"acceptance-password-2","display_name":"Second"}')
+[ "$code" = "403" ] || [ "$code" = "409" ] || fail "second registration returned $code, expected a refusal"
+ok "second registration refused ($code)"
+
+CSRF=$(json 'd["csrf_token"]' <"$WORK/register.json")
+curl -sS -c "$JAR" -b "$JAR" -X POST "$API/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"email":"accept@example.test","password":"acceptance-password-1"}' -o "$WORK/login.json"
+CSRF=$(json 'd["csrf_token"]' <"$WORK/login.json")
+ok "authenticated"
+
+# ---------------------------------------------------------------------------
+step "3. Git repository served over HTTP"
+mkdir -p "$WORK/repo" "$WORK/serve"
+cat >"$WORK/repo/Dockerfile" <<'EOF'
+FROM alpine:3.20
+RUN apk add --no-cache busybox-extras && mkdir -p /data
+COPY server.sh /app/server.sh
+RUN chmod +x /app/server.sh
+EXPOSE 8080
+CMD ["/app/server.sh"]
+EOF
+cat >"$WORK/repo/server.sh" <<'EOF'
+#!/bin/sh
+set -e
+[ -f /data/marker ] || echo "written-by-v1" > /data/marker
+echo v1 > /data/version
+echo "<h1>v1</h1>" > /data/index.html
+exec httpd -f -p 8080 -h /data
+EOF
+( cd "$WORK/repo" && git init -q -b main . && git add -A \
+  && git -c user.email=accept@example.test -c user.name=acceptance commit -qm v1 )
+git clone -q --bare "$WORK/repo" "$WORK/serve/app.git"
+git -C "$WORK/serve/app.git" update-server-info
+( cd "$WORK/serve" && exec python3 -m http.server "$GIT_PORT" --bind 127.0.0.1 >"$WORK/git.log" 2>&1 ) &
+GIT_SERVER_PID=$!
+sleep 1
+curl -fsS -o /dev/null "http://127.0.0.1:$GIT_PORT/app.git/info/refs?service=git-upload-pack" || fail "git server did not start"
+ok "repository reachable at http://127.0.0.1:$GIT_PORT/app.git"
+
+# ---------------------------------------------------------------------------
+step "4. project, managed volume and service"
+# A previous interrupted run can leave a managed volume with the name this test
+# reuses. Remove those first: a name collision would otherwise look like an API
+# failure much later in the run.
+for v in $(docker volume ls --format '{{.Name}}' --filter name=dockyard-vol-acceptance); do
+  docker volume rm "$v" >/dev/null 2>&1 || fail "could not remove leftover volume $v"
+done
+
+PID=$(curl -sS -b "$JAR" -X POST "$API/api/projects" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d "{\"name\":\"Acceptance\",\"repo_provider\":\"git\",\"repo_url\":\"http://127.0.0.1:$GIT_PORT/app.git\",\"repo_branch\":\"main\"}" | json 'd["id"]')
+[ -n "$PID" ] || fail "project was not created"
+SLUG=$(curl -sS -b "$JAR" "$API/api/projects/$PID" | json 'd.get("project",d)["slug"]')
+ok "project $SLUG"
+
+curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/volumes" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"name":"app-data","description":"acceptance"}' -o "$WORK/volume.json" -w '%{http_code}' >"$WORK/volume.code"
+[ "$(cat "$WORK/volume.code")" = "201" ] || fail "volume creation returned $(cat "$WORK/volume.code"): $(cat "$WORK/volume.json")"
+VID=$(json 'd["id"]' <"$WORK/volume.json")
+DOCKER_VOLUME=$(curl -sS -b "$JAR" "$API/api/projects/$PID/volumes" | json '[v for v in (d.get("volumes") or d) if v["id"]=="'"$VID"'"][0]["docker_name"]')
+ok "volume $DOCKER_VOLUME"
+
+curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/services" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d "{\"name\":\"web\",\"type\":\"frontend\",\"internal_port\":8080,\"health_path\":\"/\",\"public\":true,\"build_config\":{\"port\":8080,\"health_path\":\"/\",\"volumes\":[{\"volume_id\":\"$VID\",\"mount_path\":\"/data\"}]}}" \
+  -o /dev/null -w '%{http_code}' >"$WORK/service.code"
+[ "$(cat "$WORK/service.code")" = "201" ] || fail "service creation returned $(cat "$WORK/service.code")"
+ok "service web mounts /data"
+
+# ---------------------------------------------------------------------------
+step "5. deploy v1, readiness, proxy"
+D1=$(deploy "$PID")
+wait_state "$D1" RUNNING 240 || fail "v1 did not reach RUNNING"
+body=$(app_curl "$SLUG")
+case "$body" in *v1*) ok "proxy served v1" ;; *) fail "proxy did not serve v1: $body" ;; esac
+C1=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | head -1)
+[ -n "$C1" ] || fail "no container for the project"
+docker exec "$C1" test -f /data/marker || fail "the application did not write to its volume"
+ok "container $C1 wrote /data/marker"
+
+# ---------------------------------------------------------------------------
+step "6. redeploy v2 keeps the data"
+( cd "$WORK/repo" && sed -i 's/v1/v2/g' server.sh && git add -A \
+  && git -c user.email=accept@example.test -c user.name=acceptance commit -qm v2 \
+  && git push -q "$WORK/serve/app.git" main )
+git -C "$WORK/serve/app.git" update-server-info
+D2=$(deploy "$PID")
+wait_state "$D2" RUNNING 240 || fail "v2 did not reach RUNNING"
+body=$(app_curl "$SLUG")
+case "$body" in *v2*) ok "proxy served v2" ;; *) fail "proxy did not serve v2: $body" ;; esac
+C2=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | head -1)
+[ "$C2" != "$C1" ] || fail "the container was not replaced"
+[ "$(docker exec "$C2" cat /data/marker)" = "written-by-v1" ] || fail "the marker did not survive redeploy"
+ok "marker survived redeploy into $C2"
+
+# ---------------------------------------------------------------------------
+step "7. rollback keeps the data"
+D3=$(curl -sS -b "$JAR" -X POST "$API/api/deployments/$D1/rollback" -H 'Content-Type: application/json' \
+  -H "X-CSRF-Token: $CSRF" -d '{}' | json 'd["id"]')
+wait_state "$D3" RUNNING 240 || fail "rollback did not reach RUNNING"
+body=$(app_curl "$SLUG")
+case "$body" in *v1*) ok "proxy served v1 after rollback" ;; *) fail "rollback did not serve v1: $body" ;; esac
+C3=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | head -1)
+[ "$(docker exec "$C3" cat /data/marker)" = "written-by-v1" ] || fail "the marker did not survive rollback"
+count=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | wc -l)
+[ "$count" = "1" ] || fail "$count containers are running for one project"
+ok "marker survived rollback; exactly one container is running"
+
+# ---------------------------------------------------------------------------
+step "8. secret is encrypted at rest and not exposed"
+curl -sS -b "$JAR" -X PUT "$API/api/projects/$PID/env" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"key":"ACCEPT_SECRET","value":"acceptance-secret-value"}' -o /dev/null -w '%{http_code}' >"$WORK/env.code"
+[ "$(cat "$WORK/env.code")" = "200" ] || fail "secret write returned $(cat "$WORK/env.code")"
+prefix=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+  "SELECT encode(substring(value_enc from 1 for 7),'hex') FROM env_vars WHERE key='ACCEPT_SECRET'")
+# 7 bytes: magic \x89DKY (4), format (1), key version big-endian (2).
+case "$prefix" in 89444b59010001) ok "ciphertext is version 1 ($prefix)" ;; *) fail "unexpected ciphertext prefix $prefix" ;; esac
+listed=$(curl -sS -b "$JAR" "$API/api/projects/$PID/env")
+case "$listed" in *acceptance-secret-value*) fail "the secret value is exposed in the listing" ;; *) ok "listing does not contain the value" ;; esac
+
+# ---------------------------------------------------------------------------
+step "9. master-key rotation"
+KEYS="$WORK/dockyard-keys"
+go build -o "$KEYS" ./cmd/dockyard-keys
+export DOCKYARD_ENCRYPTION_KEY_FILE="$ROOT/deploy/secrets/encryption.key"
+export DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$PG_PORT/$POSTGRES_DB?sslmode=disable"
+"$KEYS" add --version 2 --generate >/dev/null
+"${COMPOSE[@]}" restart api worker proxy >/dev/null
+wait_http "$API/healthz" 90 || fail "API did not return after the keyring change"
+"$KEYS" rewrite | tail -2
+"$KEYS" verify | tail -1
+prefix=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+  "SELECT encode(substring(value_enc from 1 for 7),'hex') FROM env_vars WHERE key='ACCEPT_SECRET'")
+case "$prefix" in 89444b59010002) ok "ciphertext is now version 2 ($prefix)" ;; *) fail "rotation left prefix $prefix" ;; esac
+curl -sS -c "$JAR" -b "$JAR" -X POST "$API/api/auth/login" -H 'Content-Type: application/json' \
+  -d '{"email":"accept@example.test","password":"acceptance-password-1"}' -o "$WORK/login2.json"
+CSRF=$(json 'd["csrf_token"]' <"$WORK/login2.json")
+value=$(curl -sS -b "$JAR" "$API/api/projects/$PID/env?reveal=true" | json '[v["value"] for v in d["env"] if v["key"]=="ACCEPT_SECRET"][0]')
+[ "$value" = "acceptance-secret-value" ] || fail "the rotated secret did not decrypt"
+ok "rotated secret decrypts through the API"
+
+# ---------------------------------------------------------------------------
+step "10. worker restart during a deployment"
+D4=$(deploy "$PID")
+sleep 2
+"${COMPOSE[@]}" restart worker >/dev/null
+wait_http "$API/healthz" 60 || fail "API unreachable after the worker restart"
+state=""
+for _ in $(seq 1 80); do
+  state=$(curl -sS -b "$JAR" "$API/api/deployments/$D4" | json 'd.get("deployment",d)["state"]')
+  case "$state" in RUNNING|FAILED|CANCELLED|STOPPED) break ;; esac
+  sleep 3
+done
+ok "deployment $D4 settled in $state after the restart"
+body=$(app_curl "$SLUG")
+case "$body" in *v1*|*v2*) ok "the application still serves traffic" ;; *) fail "the application is unreachable after the worker restart: $body" ;; esac
+count=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | wc -l)
+[ "$count" = "1" ] || fail "$count containers are running after the restart"
+ok "exactly one container is running"
+
+# ---------------------------------------------------------------------------
+step "11. reconciliation"
+sleep 25
+rec=$(curl -sS -b "$JAR" "$API/api/reconciliation")
+last_ok=$(echo "$rec" | json 'd["last"]["ok"] if d.get("last") else "none"')
+[ "$last_ok" = "True" ] || [ "$last_ok" = "true" ] || fail "the last reconciliation pass is not ok: $last_ok"
+ok "last pass ok, open differences: $(echo "$rec" | json 'd["open_drift"]')"
+
+# ---------------------------------------------------------------------------
+step "12. database backup and restore into an isolated database"
+cp deploy/.env "$WORK/env"
+echo "DOCKYARD_DB_CONTAINER=$PG_CONTAINER" >>"$WORK/env"
+DOCKYARD_ENV_FILE="$WORK/env" ./scripts/backup.sh "$WORK/backups" >/dev/null
+BACKUP=$(ls -t "$WORK"/backups/*.dump | head -1)
+[ -n "$BACKUP" ] || fail "no database backup was written"
+ok "database backup $(basename "$BACKUP")"
+DOCKYARD_ENV_FILE="$WORK/env" ./scripts/restore.sh --backup "$BACKUP" --target-db dockyard_accept_restore --yes >/dev/null
+ok "restored into dockyard_accept_restore"
+live=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM env_vars")
+restored=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d dockyard_accept_restore -Atc "SELECT count(*) FROM env_vars")
+[ "$live" = "$restored" ] || fail "restored env_vars count $restored differs from live $live"
+ok "row counts match ($restored env_vars)"
+restored_value=$(DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$PG_PORT/dockyard_accept_restore?sslmode=disable" \
+  DOCKYARD_ENCRYPTION_KEY_FILE=./deploy/secrets/encryption.key \
+  go run ./cmd/dockyard-keys verify 2>&1 | tail -1)
+case "$restored_value" in *"verified:"*) ok "restored secrets decrypt: $restored_value" ;; *) fail "restored secrets did not decrypt: $restored_value" ;; esac
+
+# ---------------------------------------------------------------------------
+step "13. volume backup and restore into a new managed volume"
+./scripts/volume-backup.sh --volume "$DOCKER_VOLUME" --output "$WORK/volumes" >/dev/null
+ARCHIVE=$(ls -t "$WORK"/volumes/*.tar.gz | head -1)
+[ -n "$ARCHIVE" ] || fail "no volume backup was written"
+ok "volume backup $(basename "$ARCHIVE")"
+RVID=$(curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/volumes" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"name":"restored","description":"restore target"}' | json 'd["id"]')
+RDOCKER=$(curl -sS -b "$JAR" "$API/api/projects/$PID/volumes" | json '[v for v in (d.get("volumes") or d) if v["id"]=="'"$RVID"'"][0]["docker_name"]')
+./scripts/volume-restore.sh --backup "$ARCHIVE" --target "$RDOCKER" >/dev/null
+ok "restored into $RDOCKER"
+restored_marker=$(docker run --rm -v "$RDOCKER:/data:ro" alpine:3.20 cat /data/marker)
+[ "$restored_marker" = "written-by-v1" ] || fail "restored volume marker is '$restored_marker'"
+ok "restored volume contains the application data"
+# The container that serves traffic now: the restart test in step 10 replaced
+# the one that step 7 recorded.
+CURRENT=$(docker ps --filter "label=dockyard.project=$SLUG" --format '{{.Names}}' | head -1)
+[ -n "$CURRENT" ] || fail "no application container is running"
+source_marker=$(docker exec "$CURRENT" cat /data/marker)
+[ "$source_marker" = "written-by-v1" ] || fail "the source volume changed during the restore"
+ok "the source volume is unchanged"
+
+# ---------------------------------------------------------------------------
+step "14. summary"
+echo "deployments: v1=$D1 v2=$D2 rollback=$D3 restart-test=$D4"
+echo "volume: $DOCKER_VOLUME (restored copy: $RDOCKER)"
+echo "database: live=$live rows, restored=$restored rows"
+echo "all acceptance steps passed"
