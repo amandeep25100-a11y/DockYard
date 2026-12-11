@@ -38,7 +38,7 @@ func (w *Worker) observeLoop(ctx context.Context) {
 				w.probeHealth(ctx)
 			}
 		case <-reconcile.C:
-			w.reconcile(ctx)
+			w.ReconcileOnce(ctx)
 		}
 	}
 }

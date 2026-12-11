@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -459,11 +460,19 @@ func (c *Client) RemoveVolume(ctx context.Context, name string, force bool) erro
 	return err
 }
 
-// ListVolumes lists volumes matching every given label.
+// ListVolumes lists volumes matching every given label. Docker treats volume
+// filters as named keys, and only "label" and "name" are accepted; labels go in
+// the single "label" filter as k=v strings. Passing a label key directly is
+// rejected by the engine with "invalid filter".
 func (c *Client) ListVolumes(ctx context.Context, labels map[string]string) ([]VolumeInfo, error) {
 	filters := map[string][]string{}
-	for k, v := range labels {
-		filters[k] = []string{v}
+	if len(labels) > 0 {
+		pairs := make([]string, 0, len(labels))
+		for k, v := range labels {
+			pairs = append(pairs, k+"="+v)
+		}
+		sort.Strings(pairs)
+		filters["label"] = pairs
 	}
 	raw, _ := json.Marshal(filters)
 	q := url.Values{"filters": {string(raw)}}

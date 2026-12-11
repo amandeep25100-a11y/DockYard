@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"runtime"
 	"runtime/debug"
@@ -292,4 +293,32 @@ func redactDockerHost(host string) string {
 		return "unix:///var/run/docker.sock"
 	}
 	return host
+}
+
+// reconciliation reports what the last completed pass checked and what is still
+// open. It reads the worker's recorded run; it never invents a result.
+func (s *Server) reconciliation(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	last, err := s.St.LastReconcileRun(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		serverErr(w, s.Log, "read reconciliation run", err)
+		return
+	}
+	runs, err := s.St.ReconcileRuns(ctx, 10)
+	if err != nil {
+		serverErr(w, s.Log, "read reconciliation runs", err)
+		return
+	}
+	open, err := s.St.OpenDriftCount(ctx)
+	if err != nil {
+		serverErr(w, s.Log, "count open drift", err)
+		return
+	}
+	var lastVal any
+	if err == nil && last.ID != 0 {
+		lastVal = last
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"last": lastVal, "recent": runs, "open_drift": open,
+	})
 }

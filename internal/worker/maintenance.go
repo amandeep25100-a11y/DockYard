@@ -49,6 +49,9 @@ func (w *Worker) maintenanceLoop(ctx context.Context) {
 			if err := w.st.Prune(ctx, 7, 7, 30); err != nil {
 				w.log.Warn("retention prune failed", "error", err)
 			}
+			if err := w.st.PruneReconcileRuns(ctx, 500); err != nil {
+				w.log.Warn("prune reconcile runs", "error", err)
+			}
 		}
 	}
 }

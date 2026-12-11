@@ -7,6 +7,7 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const infra = useQuery({ queryKey: ["infrastructure"], queryFn: api.infrastructure, refetchInterval: 5000 });
+  const rec = useQuery({ queryKey: ["reconciliation"], queryFn: api.reconciliation, refetchInterval: 10000 });
   const cleanup = useMutation({
     mutationFn: api.cleanupOrphans,
     onSuccess: (res) => {
@@ -33,6 +34,21 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
             <div className="kpi"><span className="kpi-label">Queue depth</span><span className="kpi-value mono">{d.queue_depth}</span><span className="kpi-note">queued build jobs</span></div>
             <div className="kpi"><span className="kpi-label">Host disk</span><span className="kpi-value mono">{d.disk.available ? `${d.disk.used_percent?.toFixed(1)}%` : "Unavailable"}</span><span className="kpi-note">{d.disk.available ? `${bytes(d.disk.free_bytes)} free of ${bytes(d.disk.total_bytes)}` : undefined}</span></div>
           </div>
+
+          <Card title="Reconciliation" subtitle="One completed pass: what was compared and what is still open">
+            {!rec.data?.last ? (
+              <Empty>No reconciliation pass has completed yet. The worker runs one every 20 seconds.</Empty>
+            ) : (
+              <dl className="kv">
+                <div><dt>Last pass</dt><dd>{timeAgo(rec.data.last.finished_at)} · {rec.data.last.duration_ms} ms</dd></div>
+                <div><dt>Result</dt><dd>{rec.data.last.ok ? "completed" : `failed: ${rec.data.last.error}`}</dd></div>
+                <div><dt>Checked</dt><dd>{rec.data.last.containers_checked} container(s), {rec.data.last.volumes_checked} volume(s)</dd></div>
+                <div><dt>Volume differences</dt><dd>{rec.data.last.volumes_missing} missing, {rec.data.last.volumes_orphan} orphan, {rec.data.last.volumes_mismatch} mismatched</dd></div>
+                <div><dt>Open differences</dt><dd>{rec.data.open_drift}</dd></div>
+              </dl>
+            )}
+            <p className="hint">Reconciliation repairs routes and retires containers of finished deployments. It never deletes a volume, never creates an empty replacement, and never changes a resource whose Dockyard ownership is not proven by labels.</p>
+          </Card>
 
           <Card title="Containers" subtitle={`Source: ${d.metric_source} · interval ${d.metric_interval_seconds}s`}
             actions={

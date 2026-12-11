@@ -169,6 +169,7 @@ Runtime actions are asynchronous: the API writes a `runtime_jobs` row and return
 |---|---|---|
 | GET | `/api/infrastructure` | Containers, host capacity, drift reports, worker state |
 | GET | `/api/drift` | Open reconciliation findings |
+| GET | `/api/reconciliation` | Last reconciliation pass, recent passes, open difference count |
 | GET | `/api/system/info` | Versions, configuration flags, build/run limits |
 | POST | `/api/system/cleanup` | Removes containers of terminal deployments and orphaned build dirs |
 | GET | `/api/security/events` | Authentication and security events (`limit`, `before`) |

@@ -640,3 +640,18 @@ export type ManagedVolume = {
   usage_available: boolean;
   usage_note: string;
 };
+
+export interface ReconcileRun {
+  id: number;
+  started_at: string;
+  finished_at: string;
+  duration_ms: number;
+  ok: boolean;
+  error?: string;
+  containers_checked: number;
+  volumes_checked: number;
+  volumes_missing: number;
+  volumes_orphan: number;
+  volumes_mismatch: number;
+  drifts_open: number;
+}

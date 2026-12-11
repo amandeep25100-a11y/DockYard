@@ -1,5 +1,5 @@
 import type {
-  AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence,
+  AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence, ReconcileRun,
   IntelligenceMetrics, LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent,
   ManagedVolume, RepairProposal, ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics,
   ServicesResponse, Session, User,
@@ -152,6 +152,8 @@ export const api = {
       `/api/projects/${projectId}/configuration-history`),
 
   infrastructure: () => request<Infrastructure>("/api/infrastructure"),
+  reconciliation: () =>
+    request<{ last: ReconcileRun | null; recent: ReconcileRun[]; open_drift: number }>("/api/reconciliation"),
   securityEvents: () => request<{ events: SecurityEvent[]; scope: string }>("/api/security/events"),
   auditLogs: () => request<{ logs: AuditLog[] }>("/api/audit-logs"),
   cleanupOrphans: () => request<{ removed: string[]; count: number }>("/api/system/cleanup", { method: "POST" }),

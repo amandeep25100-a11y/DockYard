@@ -161,6 +161,7 @@ func (s *Server) routes() {
 	m.Handle("GET /api/audit-logs", s.auth(s.auditLogs))
 	m.Handle("GET /api/infrastructure", s.auth(s.infrastructure))
 	m.Handle("GET /api/drift", s.auth(s.drift))
+	m.Handle("GET /api/reconciliation", s.auth(s.reconciliation))
 	m.Handle("GET /api/system/info", s.auth(s.systemInfo))
 	m.Handle("POST /api/system/cleanup", s.auth(s.requireCSRF(s.cleanupOrphans)))
 

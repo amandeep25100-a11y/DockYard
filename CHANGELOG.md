@@ -3,6 +3,39 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — control-plane recovery and reconciliation
+
+Reconciliation now compares managed volumes as well as containers and routes,
+records every pass, and reports the result through the API and the dashboard.
+See [docs/RECOVERY_AND_RECONCILIATION.md](docs/RECOVERY_AND_RECONCILIATION.md).
+
+### Added
+
+- Migration `0011`: `reconcile_runs`, one row per pass with duration, result,
+  what was checked and how many differences are open.
+- `Worker.ReconcileOnce`: containers and routes (existing pass) plus managed
+  volumes, then a recorded result. A missing volume is reported and never
+  replaced with an empty one; an orphan or mislabelled volume is reported and
+  never removed.
+- `GET /api/reconciliation` and a Reconciliation card on the Infrastructure page.
+- `docs/RECOVERY_AND_RECONCILIATION.md`.
+
+### Fixed
+
+- `docker.ListVolumes` sent label keys as volume filters, which the engine
+  rejects with `invalid filter 'dockyard.managed'`. Labels now go in the `label`
+  filter as `k=v` pairs.
+
+### Verified
+
+- With a worker running against a real database and the real engine, two passes
+  20 seconds apart were recorded (46 ms and 54 ms, both ok) and the open
+  difference count stayed at 21, so a repeated pass created nothing new.
+- Integration tests with real Docker and PostgreSQL: a deleted volume is
+  reported, its row survives, no replacement is created, three passes leave one
+  report, restoring the volume closes it; an orphan volume and a volume labelled
+  by another installation are reported and left in place.
+
 ## [Unreleased] — versioned encryption and master-key rotation
 
 Secrets can now be re-encrypted under a new master key without downtime, and a
