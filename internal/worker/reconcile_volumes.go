@@ -31,9 +31,11 @@ const reconcileLeaseName = "reconcile-pass"
 type observation struct {
 	containers   []docker.ContainerSummary
 	volumes      []docker.VolumeInfo
+	networks     []docker.NetworkSummary
 	routes       []store.RouteState
 	dbContainers []store.ContainerView
 	dbVolumes    []store.ManagedVolume
+	expectedNets []store.ProjectNetwork
 	instance     string
 }
 
@@ -100,6 +102,10 @@ func (w *Worker) ReconcileOnce(ctx context.Context) store.ReconcileRun {
 		ids[string(f.Code)+"\x00"+f.Resource] = id
 		byCode[f.Code] = append(byCode[f.Code], f.Resource)
 	}
+
+	// A drift that needs approval and has a verified executor gets one immutable
+	// proposal. This only records what could be done; it changes nothing.
+	w.proposeInfrastructureRepairs(ctx, findings)
 
 	// Repairs: only actions the policy marks automatic are executed, and only
 	// after the smallest possible change.
@@ -194,6 +200,8 @@ var examinedCodes = []reconcile.Code{
 	reconcile.VolumeMismatch,
 	reconcile.RouteStale,
 	reconcile.RouteUnavailable,
+	reconcile.NetworkMissing,
+	reconcile.NetworkMismatch,
 }
 
 // observeInfrastructure reads the actual state. A Docker error is returned as
@@ -209,6 +217,12 @@ func (w *Worker) observeInfrastructure(ctx context.Context) (observation, error)
 		return obs, err
 	}
 	if obs.volumes, err = w.dk.ListVolumes(ctx, map[string]string{storage.LabelManaged: "true"}); err != nil {
+		return obs, err
+	}
+	if obs.networks, err = w.dk.ListNetworks(ctx, map[string]string{"dockyard.managed": "true"}); err != nil {
+		return obs, err
+	}
+	if obs.expectedNets, err = w.st.ExpectedProjectNetworks(ctx); err != nil {
 		return obs, err
 	}
 	if obs.dbContainers, err = w.st.AllLiveContainers(ctx); err != nil {
@@ -376,6 +390,37 @@ func (w *Worker) compareInfrastructure(ctx context.Context, obs observation) []s
 				"detail": "a managed volume exists with no database row; it is reported, never removed automatically",
 			},
 		})
+	}
+
+	// Networks. Only the isolated network of a live application deployment is
+	// expected; a finished application no longer expects one.
+	netByName := map[string]docker.NetworkSummary{}
+	for _, n := range obs.networks {
+		netByName[n.Name] = n
+	}
+	for _, exp := range obs.expectedNets {
+		n, ok := netByName[exp.Network]
+		if !ok {
+			findings = append(findings, store.Finding{
+				Code: reconcile.NetworkMissing, Resource: exp.Network,
+				ProjectID: exp.ProjectID, DeploymentID: exp.DeploymentID,
+				Detail: map[string]any{
+					"network": exp.Network, "project_slug": exp.Slug,
+					"detail": "the isolated network of this project's application deployment is not on the engine",
+				},
+			})
+			continue
+		}
+		if n.Labels["dockyard.managed"] != "true" || n.Labels["dockyard.project"] != exp.Slug {
+			findings = append(findings, store.Finding{
+				Code: reconcile.NetworkMismatch, Resource: exp.Network,
+				ProjectID: exp.ProjectID, DeploymentID: exp.DeploymentID,
+				Detail: map[string]any{
+					"network_id": n.ID, "labels": n.Labels, "project_slug": exp.Slug,
+					"detail": "the network is not labelled as owned by this project; Dockyard will not attach to it",
+				},
+			})
+		}
 	}
 
 	// Routes.

@@ -148,8 +148,18 @@ export type ProposalStatus =
 export interface RepairProposal {
   id: string;
   project_id: string;
-  deployment_id: string;
+  // Empty on an infrastructure proposal: its subject is not a deployment.
+  deployment_id?: string;
   service_id?: string;
+  org_id?: string;
+  subject_type?: string;
+  subject_id?: string;
+  observed_fingerprint?: string;
+  preconditions?: unknown;
+  risk?: string;
+  execution_attempts?: number;
+  idempotency_key?: string;
+  last_error?: string;
   symptom_code: string;
   root_cause_code: string;
   evidence_snapshot: unknown;

@@ -294,10 +294,15 @@ func Codes() []Code {
 
 // Executor reports whether an action has an implementation in this build. A
 // policy may name an action while the executor is still missing; callers must
-// check this before claiming that a repair is possible.
+// check this before claiming that a repair is possible, and an approval-required
+// action without an executor must never be presented as executable.
 func Executor(a Action) bool {
 	switch a {
 	case ActionResolveObservation, ActionRebuildRoute, ActionRemoveTerminalContainer:
+		return true
+	// ActionRecreateNetwork creates an empty, ownership-labelled network. It is
+	// approval-required and runs only from an approved, claimed proposal.
+	case ActionRecreateNetwork:
 		return true
 	}
 	return false

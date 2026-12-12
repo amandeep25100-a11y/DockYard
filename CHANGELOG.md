@@ -3,6 +3,55 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — infrastructure repair proposals
+
+The existing immutable proposal is now able to name a resource instead of a
+deployment. There is still one approval authority and one proposal table. See
+[docs/REPAIR_PROPOSALS.md](docs/REPAIR_PROPOSALS.md).
+
+### Added
+
+- `migrations/0014_infrastructure_proposals.sql`: a proposal may have no
+  deployment, and records its subject, tenant scope, observed-state fingerprint,
+  preconditions, risk, execution attempts and idempotency identity. The
+  immutability trigger now compares nullable columns safely and covers the new
+  fields. A partial unique index prevents a duplicate open proposal for one
+  subject.
+- `internal/repair`: the verified executor for a missing project network. It
+  proves ownership labels, refuses a foreign resource, creates nothing if the
+  network already exists, and verifies the created network by inspecting it.
+- `POST /api/repair-proposals/{id}/execute`: a separate authority from approval.
+  It revalidates the workspace, the hash, the expiry and the observed state, then
+  claims the execution with a single conditional update. A second or stale
+  caller gets `409`.
+- `GET /api/infrastructure/repair-proposals`: tenant-scoped list of
+  non-deployment proposals.
+- A real network detector. `network_missing` and `network_mismatch` were policy
+  codes with no detector before; the pass now compares every live application
+  deployment's network with the engine and checks its ownership labels.
+- Dashboard: an *Infrastructure repairs* card on the Infrastructure page with
+  Approve and Execute, showing attempts, status and the last error.
+
+### Fixed
+
+- A legacy raw key file whose random bytes began or ended with whitespace failed
+  to load: `LoadKeyring` trimmed the file before checking its length. The raw
+  length is now checked first, so a valid 32-byte key is never corrupted.
+
+### Verified
+
+- `TestInfrastructureRepairProposalLifecycle`: real PostgreSQL and real Docker.
+  Execution is refused before approval, approval changes nothing, a stale
+  fingerprint is refused, a concurrent claim is refused, the network is created
+  and its labels verified, the proposal cannot execute twice, and another
+  organization cannot resolve the project or list the proposal.
+- `TestFailedExecutionIsNotASuccess`: a verification failure sets no verified
+  timestamp and keeps its reason.
+- `TestLegacyProposalHashIsUnchangedBySubjectFields`: legacy stored proposals
+  still verify.
+- `TestExecutorCoverage`, `TestNetworkCodesNeedApprovalOrManualReview`: the
+  executor set and the network policy are locked by test.
+
 ## [Unreleased] — tenant isolation
 
 ### Fixed

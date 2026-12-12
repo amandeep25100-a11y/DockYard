@@ -395,6 +395,36 @@ func (c *Client) CreateNetwork(ctx context.Context, name string, labels map[stri
 	return out.ID, nil
 }
 
+// NetworkSummary is the list form of a network: enough to compare ownership
+// labels without one inspect call per network.
+type NetworkSummary struct {
+	ID     string            `json:"Id"`
+	Name   string            `json:"Name"`
+	Driver string            `json:"Driver"`
+	Labels map[string]string `json:"Labels"`
+}
+
+// ListNetworks lists networks matching every given label, using the same
+// k=v label filter form as ListVolumes.
+func (c *Client) ListNetworks(ctx context.Context, labels map[string]string) ([]NetworkSummary, error) {
+	filters := map[string][]string{}
+	if len(labels) > 0 {
+		pairs := make([]string, 0, len(labels))
+		for k, v := range labels {
+			pairs = append(pairs, k+"="+v)
+		}
+		sort.Strings(pairs)
+		filters["label"] = pairs
+	}
+	raw, _ := json.Marshal(filters)
+	q := url.Values{"filters": {string(raw)}}
+	var out []NetworkSummary
+	if err := c.do(ctx, http.MethodGet, "/networks?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Client) InspectNetwork(ctx context.Context, name string) (*NetworkInfo, error) {
 	var out NetworkInfo
 	if err := c.do(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil, &out); err != nil {

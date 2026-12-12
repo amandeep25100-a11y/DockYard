@@ -128,6 +128,10 @@ func (s *Server) routes() {
 	m.Handle("GET /api/repair-proposals/{id}", s.auth(s.getRepairProposal))
 	m.Handle("POST /api/repair-proposals/{id}/approve", s.auth(s.requireCSRF(s.approveRepairProposal)))
 	m.Handle("POST /api/repair-proposals/{id}/reject", s.auth(s.requireCSRF(s.rejectRepairProposal)))
+	// Execution is a separate authority from approval: an approved
+	// infrastructure proposal changes nothing until this endpoint runs.
+	m.Handle("POST /api/repair-proposals/{id}/execute", s.auth(s.requireCSRF(s.executeRepairProposal)))
+	m.Handle("GET /api/infrastructure/repair-proposals", s.auth(s.listInfrastructureProposals))
 
 	// Multi-service orchestration: services, application deployments,
 	// configuration history and safe Compose import.

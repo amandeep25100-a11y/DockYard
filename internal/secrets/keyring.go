@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -124,6 +125,16 @@ func LoadKeyring(path string) (*Keyring, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("secrets: read keyring: %w", err)
+	}
+	// A legacy key file may be exactly KeySize raw bytes. Check the raw length
+	// before trimming: a random key can start or end with a byte that
+	// TrimSpace removes, and trimming it would corrupt a valid key.
+	if len(raw) == KeySize && !bytes.HasPrefix(raw, []byte("{")) {
+		ring := NewKeyring()
+		if err := ring.Add(LegacyKeyVersion, raw, true); err != nil {
+			return nil, err
+		}
+		return ring, nil
 	}
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {

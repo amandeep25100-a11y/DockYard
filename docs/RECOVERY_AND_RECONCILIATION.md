@@ -69,9 +69,18 @@ condition is never repaired.
 | B `approval_required` | Changes state or traffic, so a person must approve | `container_missing`, `container_wrong_network`, `network_missing`, `route_unavailable`, `deployment_stalled`, `job_lease_expired` |
 | C `manual_only` | Could destroy data, or the correct outcome cannot be proven | `volume_missing`, `volume_orphan`, `volume_mismatch`, `network_mismatch`, `container_orphan`, `container_duplicate`, `container_wrong_image`, `container_exited`, `container_unhealthy`, `docker_unavailable`, `disk_pressure`, `healthcheck_failing` |
 
-**Class B has no executor in this build.** Such a drift is recorded with status
-`awaiting_approval` and evidence; nothing changes until an executor and an
-approval surface exist. The dashboard says so, and this document does not claim
+**Class B mostly has no executor.** `network_missing` is the exception: it has a
+verified executor and is recorded as an immutable infrastructure repair proposal
+(`recreate_network`). The proposal is only *recorded*; the network is created
+only after an operator approves **and** then executes it, and the execution
+re-reads the network, rechecks ownership and verifies the result. See
+`docs/REPAIR_PROPOSALS.md`.
+
+The other Class B codes (`container_missing`, `container_wrong_network`,
+`route_unavailable`, `deployment_stalled`, `job_lease_expired`) have no executor.
+Such a drift is recorded with status `awaiting_approval` and evidence, and no
+proposal is created, because there is nothing an operator could approve that
+Dockyard could carry out. The dashboard says so, and this document does not claim
 otherwise.
 
 ### 2.4 Drift lifecycle
@@ -108,7 +117,15 @@ ExcludesConcurrentWorkers` covers exclusion, renewal and release.
    it to confirm it is gone, then closes the drift.
 
 It creates no network, no container and no volume. It never mounts a volume
-whose labels do not match, and it never rewrites a label.
+whose labels do not match, and it never rewrites a label. A missing project
+network produces an infrastructure proposal instead: the pass records what could
+be done, and a person decides.
+
+Network detection covers the isolated network of every project that has a live
+application deployment. The network must exist and carry
+`dockyard.managed=true` with `dockyard.project=<slug>`. A network whose labels do
+not prove ownership is `network_mismatch`, manual only: Dockyard will not attach
+containers to a network it cannot prove it owns, and it will not relabel one.
 
 ### 2.7 Health semantics
 

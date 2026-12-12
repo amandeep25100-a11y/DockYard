@@ -109,6 +109,32 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, prop pr
 		notFound(w, "project_not_found", "project not found")
 		return
 	}
+	if prop.IsInfrastructure() {
+		// An infrastructure repair is not a build-configuration change. The
+		// approval is recorded and nothing is applied: execution is a separate
+		// request that revalidates the subject.
+		decided, err := s.St.DecideProposal(r.Context(), prop.ID, proposals.Approved, userID(r))
+		if errors.Is(err, store.ErrConflict) {
+			conflict(w, "already_decided", "this proposal is no longer awaiting approval (decided or expired)")
+			return
+		}
+		if err != nil {
+			serverErr(w, s.Log, "approve infrastructure proposal", err)
+			return
+		}
+		s.St.Audit(r.Context(), orgID, userID(r), "repair_proposal.approved", "repair_proposal", prop.ID,
+			map[string]any{"subject_type": string(prop.Subject()), "subject": prop.SubjectID,
+				"action": prop.SymptomCode, "hash": prop.ProposalHash, "execution": "not_started"},
+			clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"proposal": proposalView(decided),
+			"execution": map[string]any{
+				"started": false,
+				"reason":  "approval does not change the infrastructure; POST /api/repair-proposals/{id}/execute to run the approved repair",
+			},
+		})
+		return
+	}
 	if current := proposals.ConfigVersion(project.BuildConfig); current != prop.ConfigurationVersion {
 		// The configuration moved after the proposal was made. The proposal is
 		// superseded, not applied: the operator approved a different state.

@@ -115,6 +115,18 @@ export const api = {
       `/api/repair-proposals/${id}/approve`, { method: "POST" }),
   rejectProposal: (id: string) =>
     request<RepairProposal>(`/api/repair-proposals/${id}/reject`, { method: "POST" }),
+  infrastructureProposals: () =>
+    request<{ proposals: RepairProposal[] }>(`/api/infrastructure/repair-proposals`),
+  // Execution is a separate authority from approval. The server revalidates the
+  // subject, refuses a stale proposal, and verifies the result.
+  executeProposal: (id: string) =>
+    request<{
+      proposal: RepairProposal;
+      executed: boolean;
+      verified?: boolean;
+      already_satisfied?: boolean;
+      error?: string;
+    }>(`/api/repair-proposals/${id}/execute`, { method: "POST" }),
   intelligenceMetrics: (window: "24h" | "7d" | "30d" | "all" = "24h") =>
     request<IntelligenceMetrics>(`/api/intelligence/metrics?window=${window}`),
   cancelDeployment: (id: string) =>

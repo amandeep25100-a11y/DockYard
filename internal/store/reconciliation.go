@@ -126,6 +126,48 @@ func (s *Store) AllManagedVolumes(ctx context.Context) ([]ManagedVolume, error) 
 	return out, rows.Err()
 }
 
+// ProjectNetwork is the network a project's current application deployment
+// expects. It is the desired-state side of network reconciliation.
+type ProjectNetwork struct {
+	ProjectID    string
+	OrgID        string
+	Slug         string
+	Network      string
+	DeploymentID string
+}
+
+// ExpectedProjectNetworks lists the isolated network of every project that has
+// a live application deployment. A terminal deployment no longer expects one,
+// so its network is not reported missing after a finished application stops.
+func (s *Store) ExpectedProjectNetworks(ctx context.Context) ([]ProjectNetwork, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH latest AS (
+			SELECT DISTINCT ON (d.project_id) d.project_id, d.id, d.network_name
+			  FROM deployments d
+			 WHERE d.kind = 'application'
+			   AND COALESCE(d.network_name,'') <> ''
+			   AND d.state NOT IN ('FAILED','CANCELLED','STOPPED','SUPERSEDED')
+			 ORDER BY d.project_id, d.number DESC
+		)
+		SELECT l.project_id::text, p.org_id::text, p.slug, l.network_name, l.id::text
+		  FROM latest l JOIN projects p ON p.id = l.project_id
+		 WHERE p.deleted_at IS NULL
+		 ORDER BY p.slug`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProjectNetwork{}
+	for rows.Next() {
+		var n ProjectNetwork
+		if err := rows.Scan(&n.ProjectID, &n.OrgID, &n.Slug, &n.Network, &n.DeploymentID); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // TryAcquireReconcileLease claims the right to run one pass. A second worker
 // gets false instead of running a concurrent, possibly destructive pass. The
 // lease expires, so a crashed owner does not block reconciliation forever.

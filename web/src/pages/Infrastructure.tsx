@@ -8,6 +8,39 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
   const toast = useToast();
   const infra = useQuery({ queryKey: ["infrastructure"], queryFn: api.infrastructure, refetchInterval: 5000 });
   const rec = useQuery({ queryKey: ["reconciliation"], queryFn: api.reconciliation, refetchInterval: 10000 });
+  const proposals = useQuery({
+    queryKey: ["infrastructure-proposals"],
+    queryFn: api.infrastructureProposals,
+    refetchInterval: 10000,
+  });
+  const refreshProposals = () => {
+    void qc.invalidateQueries({ queryKey: ["infrastructure-proposals"] });
+    void qc.invalidateQueries({ queryKey: ["reconciliation"] });
+  };
+  const approveProposal = useMutation({
+    mutationFn: api.approveProposal,
+    onSuccess: () => {
+      toast("Repair approved. Nothing is changed until you execute it.", "ok");
+      refreshProposals();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Approval failed", "bad"),
+  });
+  const executeProposal = useMutation({
+    mutationFn: api.executeProposal,
+    onSuccess: (res) => {
+      const status = res.proposal.status;
+      toast(
+        res.already_satisfied
+          ? "The resource already matches the intended state; the proposal was superseded."
+          : status === "succeeded"
+            ? "Repair executed and verified."
+            : `Repair ${status.replace(/_/g, " ")}${res.error ? `: ${res.error}` : ""}`,
+        status === "succeeded" ? "ok" : "bad",
+      );
+      refreshProposals();
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Execution failed", "bad"),
+  });
   const cleanup = useMutation({
     mutationFn: api.cleanupOrphans,
     onSuccess: (res) => {
@@ -91,6 +124,76 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
               </>
             )}
             <p className="hint">The pass observes Docker and PostgreSQL, records each difference with a stable code, and applies the policy. It repairs only two things by itself: a route to a verified live deployment, and the removal of a container whose deployment is already finished. Everything else is approval or manual. It never deletes a volume, never creates an empty replacement, and never rewrites ownership labels.</p>
+          </Card>
+
+          <Card
+            title="Infrastructure repairs"
+            subtitle="One approval authority. Approval records the decision; execution re-reads the resource and verifies the result"
+          >
+            {!proposals.data ? (
+              <div className="skeleton" aria-hidden="true" />
+            ) : proposals.data.proposals.length === 0 ? (
+              <Empty>
+                No infrastructure repair is proposed. Only a condition with a verified, non-destructive repair appears
+                here.
+              </Empty>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <caption className="sr-only">Infrastructure repair proposals</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Subject</th><th scope="col">Condition</th><th scope="col">Risk</th>
+                      <th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Expires</th>
+                      <th scope="col"><span className="sr-only">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {proposals.data.proposals.map((p) => (
+                      <tr key={p.id}>
+                        <td className="mono break">{p.subject_type}: {p.subject_id}</td>
+                        <td className="mono">{p.symptom_code}</td>
+                        <td>{p.risk ?? "—"}</td>
+                        <td>
+                          <Tag tone={p.status === "succeeded" ? "ok" : p.status === "failed" || p.status === "verification_failed" ? "bad" : "warn"}>
+                            {p.status.replace(/_/g, " ")}
+                          </Tag>
+                          {p.last_error ? <div className="cell-sub">{p.last_error}</div> : null}
+                        </td>
+                        <td className="mono">{p.execution_attempts ?? 0}</td>
+                        <td className="cell-sub">{p.expires_at ? clock(p.expires_at) : "—"}</td>
+                        <td>
+                          <div className="row-actions">
+                            {p.status === "pending_approval" ? (
+                              <Button
+                                variant="primary"
+                                onClick={() => approveProposal.mutate(p.id)}
+                                disabled={approveProposal.isPending || executeProposal.isPending}
+                              >
+                                Approve
+                              </Button>
+                            ) : null}
+                            {p.status === "approved" ? (
+                              <Button
+                                onClick={() => executeProposal.mutate(p.id)}
+                                disabled={executeProposal.isPending || approveProposal.isPending}
+                              >
+                                Execute
+                              </Button>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="hint">
+              Approval changes nothing. Execution revalidates the workspace and the resource, refuses a proposal whose
+              observed state changed, refuses a resource Dockyard cannot prove it owns, and records a failed or
+              unverified run as exactly that. A repair with no verified executor stays manual and is never offered.
+            </p>
           </Card>
 
           <Card title="Containers" subtitle={`Source: ${d.metric_source} · interval ${d.metric_interval_seconds}s`}
