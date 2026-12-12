@@ -31,6 +31,9 @@ type Client struct {
 	http    *http.Client
 	base    string
 	version string
+
+	// Retry bounds a retried read. Zero means DefaultRetry.
+	Retry RetryPolicy
 }
 
 // NewLazy builds a client without contacting the engine. The control plane uses
@@ -118,36 +121,71 @@ func (c *Client) path(p string) string {
 	return "/v" + c.version + p
 }
 
+// do performs one API call. A GET is retried while the engine is unavailable;
+// every other method is attempted once, because the caller may have to find out
+// whether a non-idempotent change happened before trying again.
 func (c *Client) do(ctx context.Context, method, p string, body any, out any) error {
-	var rdr io.Reader
+	var raw []byte
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		rdr = bytes.NewReader(buf)
+		raw = buf
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+c.path(p), rdr)
-	if err != nil {
+	policy := c.retryPolicy()
+	if method != http.MethodGet {
+		policy.Attempts = 1
+	}
+	if policy.Attempts < 1 {
+		policy.Attempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < policy.Attempts; attempt++ {
+		if attempt > 0 {
+			if !wait(ctx, backoff(policy, attempt)) {
+				return lastErr
+			}
+		}
+		var rdr io.Reader
+		if raw != nil {
+			rdr = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.base+c.path(p), rdr)
+		if err != nil {
+			return err
+		}
+		if raw != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt+1 < policy.Attempts && IsUnavailable(err) {
+				continue
+			}
+			return err
+		}
+		if resp.StatusCode >= 300 {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			apiErr := &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
+			lastErr = apiErr
+			if attempt+1 < policy.Attempts && IsUnavailable(apiErr) {
+				continue
+			}
+			return apiErr
+		}
+		if out == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			return nil
+		}
+		err = json.NewDecoder(resp.Body).Decode(out)
+		resp.Body.Close()
 		return err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(msg))}
-	}
-	if out == nil {
-		io.Copy(io.Discard, resp.Body)
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return lastErr
 }
 
 type APIError struct {

@@ -3,6 +3,36 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — Docker engine recovery
+
+See [docs/DOCKER_RECOVERY.md](docs/DOCKER_RECOVERY.md). A real daemon restart is
+still untested; the document names the gap and the procedure.
+
+### Added
+
+- Bounded retry with exponential backoff and jitter for Docker reads only:
+  4 attempts, 100 ms base, 2 s cap, cancelled by the request context. Writes are
+  attempted once, so a non-idempotent change is never repeated blindly.
+- `docker.IsUnavailable`: transport errors and `5xx` mean "the engine did not
+  answer"; `404` means "the resource does not exist". The two can never both be
+  true, so an outage can no longer look like an empty engine.
+
+### Verified
+
+- `TestReadRetriesUntilTheEngineAnswers`, `TestWriteIsNotRetried`,
+  `TestUnavailableEngineIsNeverAnEmptyResult`, `TestNotFoundIsNotAnOutage`,
+  `TestServerErrorIsRetriedThenReported`, `TestRetryStopsWhenTheContextEnds`.
+- `TestReconcileTreatsAnUnreachableEngineAsAnOutage`: a real reconciliation pass
+  against a socket that does not exist, with real PostgreSQL. The pass reports
+  `ok=false`, `docker_available=false`, attempts no repair, leaves the seeded
+  drift open, and records `docker_unavailable` as manual installation drift.
+
+### Not verified
+
+- Docker daemon restart, worker kill during a deployment, and volume survival
+  across a daemon restart. These need root on a disposable host. The procedure
+  and the expected result are in `docs/DOCKER_RECOVERY.md` §6.
+
 ## [Unreleased] — infrastructure repair proposals
 
 The existing immutable proposal is now able to name a resource instead of a
