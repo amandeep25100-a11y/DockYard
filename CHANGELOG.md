@@ -3,6 +3,23 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — drift inventory closed for this installation
+
+See `docs/RECOVERY_AND_RECONCILIATION.md` §8.1 for the evidence and the exact
+commands.
+
+### Changed
+
+- `fe-test`, `fe-test2`, `fe-test3` were removed. They were hand-made, stopped,
+  unmounted containers with no `dockyard.project` label and no database row, left
+  behind after the deployment they copied a label from had already failed.
+- `dockyard-git-lifecycle-two-7-web` and
+  `dockyard-vol-git-lifecycle-two-app-data` are kept. The container is running,
+  the volume holds data, and no project row exists, so Dockyard cannot prove
+  ownership and does not delete either.
+- One real reconciliation pass then closed the three reports by verified
+  re-observation: 5 open drifts → 2, both `manual_required`.
+
 ## [Unreleased] — Docker engine recovery
 
 See [docs/DOCKER_RECOVERY.md](docs/DOCKER_RECOVERY.md). A real daemon restart is

@@ -253,24 +253,70 @@ unavailable, and `ok: true` made the summary look clean while the count was
 wrong. That is why "the pass ran" and "the infrastructure is healthy" are now
 separate fields.
 
+### 8.1 Second audit — 12 December 2026
+
+Every one of the five remaining resources was inspected again: name, creation
+time, state, image, labels, networks, mounts, volume users, and the matching
+`projects`, `deployments`, `containers` and `managed_volumes` rows.
+
+**`fe-test`, `fe-test2`, `fe-test3` — removed.** They were created on 8 December
+at 21:19–21:21, after the containers of deployment #5 had already been removed
+(21:08) and that deployment had failed. They carried only
+`dockyard.deployment=9d7a061a…`; they had no `dockyard.project`, no
+`dockyard.service` and no `dockyard.role`, which every Dockyard-created container
+has. They ran on the default `bridge` network, not the project network, held no
+mounts and no volumes, and had no `containers` row. They were made by hand during
+frontend verification, with two labels copied. Removal used exact names, after a
+guard that required `state=exited`, `mounts=0` and an empty project label:
+
+```sh
+docker rm fe-test fe-test2 fe-test3
+```
+
+**`dockyard-git-lifecycle-two-7-web` — kept.** It is running, holds
+`dockyard-vol-git-lifecycle-two-app-data` at `/data`, and its labels name project
+slug `git-lifecycle-two`. No `projects` row with that slug (or with the UUID in
+the volume labels) exists in this database, and no `containers` or
+`managed_volumes` row refers to it. Dockyard cannot prove which tenant it
+belonged to, so it is preserved. Removing the container would leave the volume
+orphaned anyway, and removing the volume could destroy data.
+
+**`dockyard-vol-git-lifecycle-two-app-data` — kept.** Same reasoning: it holds
+data, its project row is gone, and no backup of it exists. A person must decide.
+
+After the three removals, one real reconciliation pass ran against the live
+engine (17 containers checked) and closed the three reports by verified
+re-observation: **5 open → 2 open**. The two that remain are `manual_required`
+and are exactly the two resources above.
+
+Manual decision required for the pair:
+
+1. `docker run --rm -v dockyard-vol-git-lifecycle-two-app-data:/data alpine tar czf - -C /data . > /tmp/git-lifecycle-two-data.tgz`
+   (or any backup of your choice) and check the archive is readable.
+2. Confirm the data is not needed by any current project.
+3. `docker rm -f dockyard-git-lifecycle-two-7-web`, then
+   `docker volume rm dockyard-vol-git-lifecycle-two-app-data`.
+4. The two reports close on the next pass, because the resources are gone.
+
 ## 9. Known limitations
 
-- **Class B repairs have no executor.** A missing container, a missing network
-  and an unavailable route are recorded as `awaiting_approval`; Dockyard does not
-  create them. The existing repair-proposal workspace covers build configuration
-  changes, not infrastructure actions, and this milestone did not add a second
-  approval surface.
+- **Class B repairs mostly have no executor.** A missing network has a verified
+executor and runs only from an approved, executed infrastructure proposal. A
+missing container, an unavailable route, a stalled deployment and an expired
+job lease are recorded as `awaiting_approval` with no proposal, because there is
+nothing to approve that Dockyard could carry out.
 - Reconciliation does not verify that a running container actually mounts the
   volume its service declares; it verifies that the volume exists and is owned.
-- Docker networks are not reconciled. `network_missing` and `network_mismatch`
-  exist in the taxonomy but no detector produces them yet.
+- Network reconciliation covers the isolated network of each project with a live
+  application deployment. It checks existence and ownership labels only; it does
+  not verify which containers are attached to the network.
 - `deployment_stalled`, `job_lease_expired`, `container_wrong_image` and
   `container_wrong_network` are classified but have no detector in the pass.
 - Reconciliation never restarts a crashed container. A `RUNNING` deployment whose
   container exits is failed, not resurrected.
-- A Docker daemon restart has not been executed on an isolated host, so the
-  client's behaviour during a real outage is only covered by the rule that an
-  unavailable engine resolves nothing.
+- A Docker daemon restart has not been executed on an isolated host. Read retry,
+  availability classification and outage safety are tested; a real restart
+  during a deployment is not. See `docs/DOCKER_RECOVERY.md` §6 for the procedure.
 - The pass writes one `reconcile_runs` row per completed pass; a skipped pass
   (lease held elsewhere) writes none, so the newest row can be older than 20
   seconds without anything being wrong.
