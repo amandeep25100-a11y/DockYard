@@ -341,7 +341,36 @@ source_marker=$(docker exec "$CURRENT" cat /data/marker)
 ok "the source volume is unchanged"
 
 # ---------------------------------------------------------------------------
-step "14. summary"
+step "14. build-cache inventory and refusal paths"
+unauth=$(curl -sS -o /dev/null -w '%{http_code}' "$API/api/system/build-cache")
+[ "$unauth" = "401" ] || fail "unauthenticated build-cache inventory returned $unauth, expected 401"
+ok "build-cache inventory requires authentication"
+cache=$(curl -sS -b "$JAR" "$API/api/system/build-cache")
+available=$(echo "$cache" | json 'd["inventory"]["available"]')
+[ "$available" = "True" ] || fail "build-cache inventory is unavailable: $(echo "$cache" | json 'd["inventory"].get("error")')"
+source=$(echo "$cache" | json 'd["inventory"]["source"]')
+[ "$source" = "docker-engine:/system/df BuildCache" ] || fail "unexpected inventory source: $source"
+records=$(echo "$cache" | json 'd["inventory"]["records"]')
+ok "cache inventory: $records records from $source"
+bad=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$API/api/system/build-cache/reclaim" \
+  -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"confirm":"no","keep_storage_bytes":0,"max_bytes":0}')
+[ "$bad" = "400" ] || fail "a wrong reclaim confirmation returned $bad, expected 400"
+bad=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$API/api/system/build-cache/reclaim" \
+  -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
+  -d '{"confirm":"reclaim-build-cache","keep_storage_bytes":1024,"max_bytes":1024}')
+[ "$bad" = "400" ] || fail "a reclaim with no keep budget returned $bad, expected 400"
+ok "reclaim is refused without confirmation and a keep budget"
+
+# ---------------------------------------------------------------------------
+diag=$(curl -sS -b "$JAR" "$API/api/system/diagnostics")
+[ "$(echo "$diag" | json 'd["docker"]["reachable"]')" = "True" ] || fail "diagnostics reports Docker unreachable"
+[ "$(echo "$diag" | json 'd["database"]["reachable"]')" = "True" ] || fail "diagnostics reports PostgreSQL unreachable"
+[ "$(echo "$diag" | json 'd["last_reconciliation"]["ok"]')" = "True" ] || fail "diagnostics has no successful reconciliation"
+ok "diagnostics: Docker and PostgreSQL reachable, last reconciliation ok"
+
+# ---------------------------------------------------------------------------
+step "15. summary"
 echo "deployments: v1=$D1 v2=$D2 rollback=$D3 restart-test=$D4"
 echo "volume: $DOCKER_VOLUME (restored copy: $RDOCKER)"
 echo "database: live=$live rows, restored=$restored rows"

@@ -315,7 +315,7 @@ type HealthState struct {
 }
 
 type Inspection struct {
-	ID           string `json:"Id"`
+	ID string `json:"Id"`
 	// Image is the immutable image ID the container was created from. It is
 	// compared with the image digest recorded for the deployment; Config.Image
 	// is only the reference the operator asked for and may be a mutable tag.

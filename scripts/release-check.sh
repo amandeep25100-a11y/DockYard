@@ -65,14 +65,30 @@ fi
 
 step "container image scan"
 IMAGE_SCAN="not_run"
+# A scanner needs a vulnerability database. Updating it needs network access;
+# when that is unavailable an operator may explicitly reuse the cached database,
+# and the manifest then records its age so nobody mistakes it for current.
+TRIVY_EXTRA=()
+if [ "${DOCKYARD_TRIVY_SKIP_DB_UPDATE:-0}" = "1" ]; then
+  TRIVY_EXTRA+=(--skip-db-update)
+fi
+TRIVY_DB_UPDATED=""
+if [ -f "${HOME}/.cache/trivy/db/metadata.json" ]; then
+  TRIVY_DB_UPDATED="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["UpdatedAt"])' "${HOME}/.cache/trivy/db/metadata.json" 2>/dev/null || true)"
+fi
 if command -v trivy >/dev/null 2>&1; then
   TRIVY_VERSION="$(trivy --version | awk 'NR==1{print $2}')"
   set +e
-  trivy image --quiet --severity HIGH,CRITICAL --ignore-unfixed=false \
-    --format json --output "$OUT/trivy-image.json" "$IMAGE"
+  trivy image --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --severity HIGH,CRITICAL --ignore-unfixed=false \
+    --format json --output "$OUT/trivy-image.json" "$IMAGE" 2>"$OUT/trivy-image.err"
   SCAN_EXIT=$?
   set -e
-  if [ "$SCAN_EXIT" -eq 0 ]; then
+  if grep -q 'FATAL' "$OUT/trivy-image.err"; then
+    # A scanner that could not run is not a finding report. It still blocks the
+    # release, but the manifest must not claim a scan happened.
+    IMAGE_SCAN="not_run"
+    echo "trivy $TRIVY_VERSION could not run: $(tail -1 "$OUT/trivy-image.err")"
+  elif [ "$SCAN_EXIT" -eq 0 ]; then
     IMAGE_SCAN="pass"
   else
     IMAGE_SCAN="findings"
@@ -87,30 +103,37 @@ step "frontend dependency scan"
 FRONTEND_SCAN="not_run"
 if command -v trivy >/dev/null 2>&1; then
   set +e
-  trivy fs --quiet --scanners vuln --include-dev-deps --severity HIGH,CRITICAL \
-    --format json --output "$OUT/trivy-frontend.json" web/
+  trivy fs --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --scanners vuln --include-dev-deps --severity HIGH,CRITICAL \
+    --format json --output "$OUT/trivy-frontend.json" web/ 2>"$OUT/trivy-frontend.err"
   FE_EXIT=$?
   set -e
-  if [ "$FE_EXIT" -eq 0 ]; then FRONTEND_SCAN="pass"; else FRONTEND_SCAN="findings"; fi
+  if grep -q 'FATAL' "$OUT/trivy-frontend.err"; then
+    FRONTEND_SCAN="not_run"
+    echo "the frontend scan could not run: $(tail -1 "$OUT/trivy-frontend.err")"
+  elif [ "$FE_EXIT" -eq 0 ]; then FRONTEND_SCAN="pass"; else FRONTEND_SCAN="findings"; fi
   echo "frontend lockfile: $FRONTEND_SCAN (web/bun.lock, dev dependencies included)"
 else
   echo "trivy is not installed; the frontend scan did NOT run"
 fi
 
-if [ "$IMAGE_SCAN" = "findings" ] || [ "$FRONTEND_SCAN" = "findings" ]; then
-  echo "release blocked: HIGH or CRITICAL vulnerabilities were found" >&2
+if [ "$IMAGE_SCAN" != "pass" ] || [ "$FRONTEND_SCAN" != "pass" ]; then
+  echo "release blocked: a required scan did not pass (image=$IMAGE_SCAN frontend=$FRONTEND_SCAN)" >&2
   exit 1
 fi
 
 step "checksums"
-( cd "$OUT" && find . -type f -name '*.json' -print0 | sort -z | xargs -0 sha256sum > checksums.txt )
+# Only the SBOMs are covered here. The manifest is written after this step and
+# references these checksums; it cannot contain its own hash.
+rm -f "$OUT/manifest.json" "$OUT/release-statement.json" "$OUT/signing.json" \
+  "$OUT/release-statement.sigstore.json"
+( cd "$OUT" && find sbom -type f -name '*.json' -print0 | sort -z | xargs -0 sha256sum > checksums.txt )
 cat "$OUT/checksums.txt"
 
 step "manifest"
 python3 - "$OUT" "$IMAGE" "$IMAGE_ID" "$DIGEST" "$VERSION" "$COMMIT" "$SCAN_STATUS" \
-  "$IMAGE_SCAN" "$FRONTEND_SCAN" "${TRIVY_VERSION:-}" <<'PY'
+  "$IMAGE_SCAN" "$FRONTEND_SCAN" "${TRIVY_VERSION:-}" "${TRIVY_DB_UPDATED:-}" <<'PY'
 import json, os, sys
-out, image, image_id, digest, version, commit, scan, image_scan, frontend_scan, trivy_version = sys.argv[1:11]
+out, image, image_id, digest, version, commit, scan, image_scan, frontend_scan, trivy_version, trivy_db = sys.argv[1:12]
 manifest = {
     "version": version,
     "commit": commit,
@@ -121,6 +144,7 @@ manifest = {
     "image_scan_high_critical": image_scan,
     "frontend_scan_high_critical": frontend_scan,
     "trivy_version": trivy_version or None,
+    "trivy_db_updated_at": trivy_db or None,
     "artifacts": {},
 }
 for line in open(os.path.join(out, "checksums.txt")):
@@ -131,6 +155,18 @@ with open(os.path.join(out, "manifest.json"), "w") as f:
     f.write("\n")
 print(json.dumps(manifest, indent=2, sort_keys=True))
 PY
+
+step "release statement and signature"
+./scripts/release-statement.sh "$OUT"
+./scripts/sign-release.sh "$OUT"
+# A production release sets DOCKYARD_REQUIRE_SIGNATURE=1; sign-release.sh then
+# fails closed. Verify the statement against the SBOMs in every case.
+./scripts/check-release-statement.sh "$OUT"
+
+if [ "${DOCKYARD_REQUIRE_SIGNATURE:-0}" = "1" ]; then
+  COSIGN_PUBLIC_KEY="${COSIGN_PUBLIC_KEY:-${COSIGN_KEY:+$COSIGN_KEY.pub}}" \
+    DOCKYARD_REQUIRE_SIGNATURE=1 ./scripts/verify-release.sh "$OUT"
+fi
 
 echo
 echo "release checks complete; artifacts in $OUT"

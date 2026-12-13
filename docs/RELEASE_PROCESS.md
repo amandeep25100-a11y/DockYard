@@ -20,6 +20,9 @@ failure. It never pushes, tags or publishes.
 | Image | `docker build -f deploy/Dockerfile` | build error |
 | SBOM | `scripts/sbom.sh` | generation error |
 | Go vulnerabilities | `govulncheck ./...` | any reachable vulnerability |
+| Release statement | `scripts/release-statement.sh` | a required SBOM is missing, or the manifest has no image identity |
+| Signing | `scripts/sign-release.sh` | production requires a signature and it is missing or does not verify |
+| Verification | `scripts/check-release-statement.sh`, `scripts/verify-release.sh` | a checksum, SBOM or identity does not match |
 
 Integration tests need PostgreSQL and Docker and are run separately:
 
@@ -130,8 +133,10 @@ Two independent builds have not been compared.
 
 ## 6. Results for this milestone
 
-`./scripts/release-check.sh` with Trivy 0.77.0 on the development host, commit
-`2964376`, exit status 0.
+`./scripts/release-check.sh` on the development host with Go 1.27.5, Trivy
+0.77.0, govulncheck and Cosign v3.1.6, exit status 0. The signed release
+statement is in `dist/release/` (ignored by Git; the signing key is not in the
+repository).
 
 | Check | Result |
 |---|---|
@@ -139,16 +144,33 @@ Two independent builds have not been compared.
 | `go build ./...`, `go vet ./...`, `go test ./internal/...` | pass |
 | `scripts/build-web.sh` | pass |
 | `docker compose config` | valid |
-| Image build | `sha256:6c388652312b4d43da34d667efe844e2a5413d2942fc63c9ed6ae49483f60678` |
-| SBOM | 20 Go modules, 9 frontend packages, 30 apk packages |
-| `govulncheck` (Go 1.27.5) | 0 reachable vulnerabilities |
+| Image build | `sha256:c87ed856749bb351687b6221637820e0079a8534f2daa8b0465585e99957d4af` |
+| SBOM | 20 Go modules, 9 frontend packages, 32 apk packages |
+| `govulncheck` with Go 1.27.4 | **5 stdlib findings** (fixed in 1.27.5) |
+| `govulncheck` with Go 1.27.5 | **0 vulnerabilities** |
 | Trivy image, HIGH/CRITICAL, unfixed included | **0** |
 | Trivy `web/bun.lock`, dev dependencies included | 9 packages, **0** |
-| Manifest | `image_scan_high_critical: pass`, `frontend_scan_high_critical: pass`, `trivy_version: 0.77.0` |
+| Cosign sign + verify, key-based, offline | **pass** |
+| Signing identity (sha256 of public key) | `957b1fc84be9a0a1910a3b955277fb29c7d9ec1ca5ec47169009cfaa80881686` |
+| Statement sha256 | `29e1f5c51200bf7091e201f52516b39363a457dc0a1fb35ef34de65a09b67a5f` |
 
-The gate was checked in both directions on the same host: the scan of the
-outgoing `alpine:3.20` base image exited **1** with HIGH findings, and the scan of
-the current `dockyard/dockyard:local` exited **0**.
+**Tools versions and database age are part of the evidence.** The Trivy
+vulnerability database used for this run was updated `2026-12-11T07:12:25Z`
+(recorded in the manifest as `trivy_db_updated_at`). A database mirror download
+timed out on this host, so the cached database was reused with
+`DOCKYARD_TRIVY_SKIP_DB_UPDATE=1`. A database more than a few days old is a stale
+finding set: re-run with a current database before publishing. The manifest says
+which database was used, so this is visible, not hidden.
+
+**Go toolchain.** `govulncheck` with the previous local toolchain (1.27.4) found
+five reachable standard-library vulnerabilities, all fixed in 1.27.5. The module
+now requires `go 1.27.5`, the production builder image is
+`golang:1.27.5-alpine`, and the rebuilt scan reports none. The release image
+digest above is the rebuilt one.
+
+The gate was checked in both directions on the same host earlier in the project:
+the scan of the outgoing `alpine:3.20` base image exited **1** with HIGH
+findings, and the scan of the current image exits **0**.
 
 ### Scan history for the same image work
 
@@ -159,10 +181,19 @@ the current `dockyard/dockyard:local` exited **0**.
 | After `alpine:3.22` | 7 HIGH OS packages (busybox, libcrypto3, libssl3), 0 Go findings |
 | After `apk upgrade --no-cache` in the runtime stage | **0 HIGH/CRITICAL** |
 
-## 7. Known gaps
+## 7. Signing and verification
 
-- **No artifact signing.** Checksums and the image digest are the only integrity
-  evidence; they do not prove who published the artifact.
+A release statement binds the image identity, the commit, the SBOM checksums and
+ the scan results, and is signed with Cosign. See `docs/RELEASE_SIGNING.md` for
+the trust model, the commands and the tested rejection paths. Production sets
+`DOCKYARD_REQUIRE_SIGNATURE=1`; development builds work without a key and record
+that they are unsigned.
+
+## 8. Known gaps
+
+- **Signing is key-based and offline by default.** It proves possession of the
+  release key and the association between the statement and the artifacts. It
+  does not use a transparency log, and it is not verified at deploy time.
 - **CI has not been executed.** The workflow is valid YAML and every command it
   runs was executed locally, but no GitHub run exists. A YAML parse is not a CI
   verification.

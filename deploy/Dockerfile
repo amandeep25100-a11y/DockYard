@@ -17,7 +17,7 @@ RUN bun x tsc --noEmit -p . \
  && bun build index.html --outdir /out --minify --target browser
 
 # ---- Go binaries -------------------------------------------------------------
-FROM golang:1.26-alpine AS build
+FROM golang:1.27.5-alpine AS build
 RUN apk add --no-cache git
 WORKDIR /src
 COPY go.mod go.sum ./
