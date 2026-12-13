@@ -148,10 +148,10 @@ var kinds = map[Code]Kind{
 		Recommended: "Find out how the container changed. Dockyard will not replace a container whose image it cannot explain.",
 	},
 	ContainerWrongNetwork: {
-		Code: ContainerWrongNetwork, Title: "Container is on the wrong network",
-		Description: "The container is not attached to the network its project owns.",
-		Severity:    SeverityWarning, Class: ClassApprovalRequired, Action: ActionRecreateContainer,
-		Recommended: "Approve a recreation of the container on the correct network, or attach it yourself after checking why it moved.",
+		Code: ContainerWrongNetwork, Title: "Container network attachment is wrong",
+		Description: "The container is not attached to the project network with the DNS alias its service expects.",
+		Severity:    SeverityCritical, Class: ClassManualOnly, Action: ActionInvestigate,
+		Recommended: "Find out how the container lost its attachment or alias, then redeploy the service. Dockyard has no executor for this repair and will not move a running container.",
 	},
 	ContainerDuplicate: {
 		Code: ContainerDuplicate, Title: "Several containers claim one active deployment",
@@ -209,15 +209,15 @@ var kinds = map[Code]Kind{
 	},
 	DeploymentStalled: {
 		Code: DeploymentStalled, Title: "Deployment is stuck in a transitional state",
-		Description: "A deployment has been in a transitional state longer than the configured timeout.",
-		Severity:    SeverityCritical, Class: ClassApprovalRequired, Action: ActionRestartContainer,
-		Recommended: "Inspect the deployment timeline and retry the step, or cancel it.",
+		Description: "A deployment has not changed state for longer than the configured threshold and no build lease is being renewed.",
+		Severity:    SeverityCritical, Class: ClassManualOnly, Action: ActionInvestigate,
+		Recommended: "Inspect the deployment timeline, then cancel it and redeploy. A slow but heartbeat-renewing step is not reported.",
 	},
 	JobLeaseExpired: {
 		Code: JobLeaseExpired, Title: "Build job lease expired",
-		Description: "A build job is claimed by a worker whose lease expired.",
-		Severity:    SeverityWarning, Class: ClassApprovalRequired, Action: ActionInvestigate,
-		Recommended: "Check that the worker that owned the lease is gone, then retry or cancel the deployment.",
+		Description: "An active build job is claimed by a worker whose lease expired.",
+		Severity:    SeverityWarning, Class: ClassManualOnly, Action: ActionInvestigate,
+		Recommended: "Check that the worker that owned the lease is gone. Recovery requeues the job or fails the deployment; retry or cancel it if it stays.",
 	},
 	DockerUnavailable: {
 		Code: DockerUnavailable, Title: "Docker engine is unavailable",

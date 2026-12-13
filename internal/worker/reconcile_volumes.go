@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/dockyard/dockyard/internal/docker"
@@ -37,6 +38,15 @@ type observation struct {
 	dbVolumes    []store.ManagedVolume
 	expectedNets []store.ProjectNetwork
 	instance     string
+
+	// inspections is the per-container evidence for image identity and network
+	// membership. A container whose inspection failed is absent, and the pass
+	// does not resolve image or network findings from that missing evidence.
+	inspections        map[string]*docker.Inspection
+	inspectionComplete bool
+	stalled            []store.StalledTarget
+	expiredLeases      []store.ExpiredLease
+	stalledAndLeasesOK bool
 }
 
 // ReconcileOnce runs one reconciliation pass. It is safe to call concurrently:
@@ -147,7 +157,7 @@ func (w *Worker) ReconcileOnce(ctx context.Context) store.ReconcileRun {
 
 	// Resolve drifts of codes this pass examined whose resource is no longer a
 	// finding. This is verification by re-observation, not a cleanup.
-	for _, code := range examinedCodes {
+	for _, code := range examinedFor(obs) {
 		_ = w.st.ResolveVerifiedNotIn(ctx, code, byCode[code])
 	}
 
@@ -185,6 +195,21 @@ func (w *Worker) ReconcileOnce(ctx context.Context) store.ReconcileRun {
 			"approval_required", run.DriftsApproval, "manual", run.DriftsManual)
 	}
 	return run
+}
+
+// examinedFor returns the codes whose absence from this pass is proof that the
+// condition is gone. Image and network findings are only added when every
+// container inspection succeeded; otherwise an unreadable container would be
+// resolved as healthy.
+func examinedFor(obs observation) []reconcile.Code {
+	codes := append([]reconcile.Code{}, examinedCodes...)
+	if obs.inspectionComplete {
+		codes = append(codes, reconcile.ContainerWrongImage, reconcile.ContainerWrongNetwork)
+	}
+	if obs.stalledAndLeasesOK {
+		codes = append(codes, reconcile.DeploymentStalled, reconcile.JobLeaseExpired)
+	}
+	return codes
 }
 
 // examinedCodes are the codes whose absence from a pass is proof that the
@@ -234,7 +259,46 @@ func (w *Worker) observeInfrastructure(ctx context.Context) (observation, error)
 	if obs.routes, err = w.st.AllRoutes(ctx); err != nil {
 		return obs, err
 	}
+	obs.inspections, obs.inspectionComplete = w.inspectTracked(ctx, obs.containers, obs.dbContainers)
+	idle := w.cfg.StallThreshold
+	if idle <= 0 {
+		idle = 5 * time.Minute
+	}
+	if obs.stalled, err = w.st.StalledDeploymentTargets(ctx, idle); err != nil {
+		w.log.Warn("reconcile: read stalled deployments", "error", err)
+	} else if obs.expiredLeases, err = w.st.ExpiredJobLeases(ctx); err != nil {
+		w.log.Warn("reconcile: read expired job leases", "error", err)
+	} else {
+		obs.stalledAndLeasesOK = true
+	}
 	return obs, nil
+}
+
+// inspectTracked reads the immutable image id and network attachments of every
+// tracked container that the engine still has. A failed inspection is recorded
+// as incomplete evidence, not as a mismatch.
+func (w *Worker) inspectTracked(ctx context.Context, summaries []docker.ContainerSummary, rows []store.ContainerView) (map[string]*docker.Inspection, bool) {
+	present := make(map[string]bool, len(summaries))
+	for _, s := range summaries {
+		present[s.ID] = true
+	}
+	out := make(map[string]*docker.Inspection, len(rows))
+	complete := true
+	for _, c := range rows {
+		if c.DockerID == "" || !present[c.DockerID] {
+			continue
+		}
+		insp, err := w.dk.InspectContainer(ctx, c.DockerID)
+		if err != nil {
+			if !docker.IsNotFound(err) {
+				complete = false
+				w.log.Warn("reconcile: inspect tracked container", "container", c.Name, "error", err)
+			}
+			continue
+		}
+		out[c.DockerID] = insp
+	}
+	return out, complete
 }
 
 // compareInfrastructure produces findings only. It does not stop containers,
@@ -339,6 +403,118 @@ func (w *Worker) compareInfrastructure(ctx context.Context, obs observation) []s
 			Detail: map[string]any{
 				"containers": names, "count": len(names),
 				"detail": "more than one running container claims this deployment; Dockyard will not choose one",
+			},
+		})
+	}
+
+	// Container identity and network attachment. Only a deployment that should
+	// be serving is checked, so a container being replaced during a deployment
+	// transition is not reported as wrong.
+	serving := map[state.State]bool{
+		state.Running: true, state.Deploying: true, state.HealthChecking: true,
+		state.Starting: true, state.RollingBack: true,
+	}
+	for _, c := range obs.dbContainers {
+		if !serving[state.State(c.DeploymentState)] {
+			continue
+		}
+		insp := obs.inspections[c.DockerID]
+		if insp == nil {
+			continue
+		}
+		expectedImage := c.ServiceImageDigest
+		if expectedImage == "" {
+			expectedImage = c.ImageDigest
+		}
+		if expectedImage != "" && insp.Image != "" && insp.Image != expectedImage {
+			findings = append(findings, store.Finding{
+				Code: reconcile.ContainerWrongImage, Resource: c.Name,
+				ProjectID: c.ProjectID, DeploymentID: c.DeploymentID,
+				Detail: map[string]any{
+					"service":           c.ServiceName,
+					"expected_image_id": expectedImage,
+					"observed_image_id": insp.Image,
+					"reference":         insp.Config.Image,
+					"detail":            "the container runs an image whose id is not the digest recorded for this deployment; Dockyard will not replace it automatically",
+				},
+			})
+		}
+		if c.NetworkName == "" {
+			continue
+		}
+		ep, attached := insp.NetworkSettings.Networks[c.NetworkName]
+		if !attached {
+			observed := make([]string, 0, len(insp.NetworkSettings.Networks))
+			for name := range insp.NetworkSettings.Networks {
+				observed = append(observed, name)
+			}
+			sort.Strings(observed)
+			findings = append(findings, store.Finding{
+				Code: reconcile.ContainerWrongNetwork, Resource: c.Name,
+				ProjectID: c.ProjectID, DeploymentID: c.DeploymentID,
+				Detail: map[string]any{
+					"service":           c.ServiceName,
+					"expected_network":  c.NetworkName,
+					"observed_networks": observed,
+					"reason":            "missing_attachment",
+					"detail":            "the container is not attached to the network its project owns",
+				},
+			})
+			continue
+		}
+		var extra []string
+		for name := range insp.NetworkSettings.Networks {
+			if name != c.NetworkName {
+				extra = append(extra, name)
+			}
+		}
+		sort.Strings(extra)
+		aliases := append([]string{}, ep.Aliases...)
+		sort.Strings(aliases)
+		missingAlias := c.ServiceName != "" && !containsString(aliases, c.ServiceName)
+		if missingAlias || len(extra) > 0 {
+			reason := "unexpected_attachment"
+			if missingAlias {
+				reason = "missing_alias"
+			}
+			findings = append(findings, store.Finding{
+				Code: reconcile.ContainerWrongNetwork, Resource: c.Name,
+				ProjectID: c.ProjectID, DeploymentID: c.DeploymentID,
+				Detail: map[string]any{
+					"service":             c.ServiceName,
+					"expected_network":    c.NetworkName,
+					"observed_aliases":    aliases,
+					"expected_alias":      c.ServiceName,
+					"unexpected_networks": extra,
+					"reason":              reason,
+					"detail":              "the network attachment does not give the service the DNS name it expects; Dockyard will not move it automatically",
+				},
+			})
+		}
+	}
+
+	// Stalled deployments and expired job leases are desired-state findings read
+	// from PostgreSQL with its own clock. A heartbeat that is still being
+	// renewed excludes a deployment from the stalled set.
+	for _, st := range obs.stalled {
+		findings = append(findings, store.Finding{
+			Code: reconcile.DeploymentStalled, Resource: st.ID,
+			ProjectID: st.ProjectID, DeploymentID: st.ID,
+			Detail: map[string]any{
+				"state": st.State, "idle_seconds": st.IdleSeconds,
+				"last_updated_at": st.UpdatedAt,
+				"detail":          "the deployment has not changed state and no build lease is being renewed",
+			},
+		})
+	}
+	for _, l := range obs.expiredLeases {
+		findings = append(findings, store.Finding{
+			Code: reconcile.JobLeaseExpired, Resource: "job:" + strconv.FormatInt(l.JobID, 10),
+			ProjectID: l.ProjectID, DeploymentID: l.DeploymentID,
+			Detail: map[string]any{
+				"job_id": l.JobID, "job_state": l.JobState, "deployment_state": l.DeployState,
+				"leased_by": l.LeasedBy, "lease_expired_at": l.ExpiredAt,
+				"detail": "the worker that holds this job stopped renewing the lease; recovery requeues or fails it",
 			},
 		})
 	}
@@ -565,6 +741,15 @@ func observedContainerName(c docker.ContainerSummary) string {
 		name = name[1:]
 	}
 	return name
+}
+
+func containsString(values []string, want string) bool {
+	for _, v := range values {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 func splitN(s string, sep byte, n int) []string {

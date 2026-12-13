@@ -162,11 +162,17 @@ type StalledDeployment struct {
 // StalledDeployments finds deployments that have not been updated for longer
 // than the given window while in a state that should last seconds.
 func (s *Store) StalledDeployments(ctx context.Context, olderThan time.Duration) ([]StalledDeployment, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text, state FROM deployments
-		WHERE state IN ('STARTING','HEALTH_CHECKING','DEPLOYING','ROLLING_BACK',
+	rows, err := s.pool.Query(ctx, `SELECT d.id::text, d.state FROM deployments d
+		WHERE d.state IN ('STARTING','HEALTH_CHECKING','DEPLOYING','ROLLING_BACK',
 		                'INSPECTING','PREFLIGHT','VERIFYING_IMAGE','DIAGNOSING','REMEDIATING')
-		  AND updated_at < now() - $1::interval
-		ORDER BY created_at`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())))
+		  AND d.updated_at < now() - $1::interval
+		  AND NOT EXISTS (
+		      SELECT 1 FROM build_jobs j
+		       WHERE j.deployment_id = d.id
+		         AND j.state IN ('leased','running')
+		         AND j.lease_expires_at IS NOT NULL
+		         AND j.lease_expires_at > now())
+		ORDER BY d.created_at`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())))
 	if err != nil {
 		return nil, err
 	}

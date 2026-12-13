@@ -28,7 +28,8 @@ func TestUnknownCodeIsNeverRepaired(t *testing.T) {
 }
 
 func TestDestructiveCodesAreManualOnly(t *testing.T) {
-	for _, code := range []Code{VolumeMissing, VolumeOrphan, VolumeMismatch, ContainerDuplicate, ContainerWrongImage} {
+	for _, code := range []Code{VolumeMissing, VolumeOrphan, VolumeMismatch, ContainerDuplicate,
+		ContainerWrongImage, ContainerWrongNetwork, DeploymentStalled, JobLeaseExpired} {
 		d := Decide(code)
 		if d.Automatic || d.NeedsApproval {
 			t.Fatalf("%s may be repaired without a person: %+v", code, d)

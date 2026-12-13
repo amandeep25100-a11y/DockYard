@@ -66,8 +66,8 @@ condition is never repaired.
 | Class | Meaning | Current codes |
 |---|---|---|
 | A `safe_automatic` | Non-destructive, idempotent, ownership-checked, verified after execution | `route_stale` (rebuild one route pointer), `container_retired` (remove a container whose deployment is finished), `route_unbound` (no record) |
-| B `approval_required` | Changes state or traffic, so a person must approve | `container_missing`, `container_wrong_network`, `network_missing`, `route_unavailable`, `deployment_stalled`, `job_lease_expired` |
-| C `manual_only` | Could destroy data, or the correct outcome cannot be proven | `volume_missing`, `volume_orphan`, `volume_mismatch`, `network_mismatch`, `container_orphan`, `container_duplicate`, `container_wrong_image`, `container_exited`, `container_unhealthy`, `docker_unavailable`, `disk_pressure`, `healthcheck_failing` |
+| B `approval_required` | Changes state or traffic, so a person must approve | `container_missing`, `network_missing`, `route_unavailable` |
+| C `manual_only` | Could destroy data, or the correct outcome cannot be proven | `volume_missing`, `volume_orphan`, `volume_mismatch`, `network_mismatch`, `container_orphan`, `container_duplicate`, `container_wrong_image`, `container_wrong_network`, `container_exited`, `container_unhealthy`, `deployment_stalled`, `job_lease_expired`, `docker_unavailable`, `disk_pressure`, `healthcheck_failing` |
 
 **Class B mostly has no executor.** `network_missing` is the exception: it has a
 verified executor and is recorded as an immutable infrastructure repair proposal
@@ -76,12 +76,17 @@ only after an operator approves **and** then executes it, and the execution
 re-reads the network, rechecks ownership and verifies the result. See
 `docs/REPAIR_PROPOSALS.md`.
 
-The other Class B codes (`container_missing`, `container_wrong_network`,
-`route_unavailable`, `deployment_stalled`, `job_lease_expired`) have no executor.
-Such a drift is recorded with status `awaiting_approval` and evidence, and no
-proposal is created, because there is nothing an operator could approve that
-Dockyard could carry out. The dashboard says so, and this document does not claim
-otherwise.
+The other Class B codes (`container_missing`, `route_unavailable`) have no
+executor. Such a drift is recorded with status `awaiting_approval` and evidence,
+and no proposal is created, because there is nothing an operator could approve
+that Dockyard could carry out. The dashboard says so, and this document does not
+claim otherwise.
+
+`container_wrong_network`, `deployment_stalled` and `job_lease_expired` are
+manual-only. A wrong attachment or alias can only be fixed by redeploying the
+service; an uncertain stall is not repaired automatically (the maintenance loop
+fails an idle deployment and records the reason separately); an expired lease is
+normally requeued by recovery before an operator sees it.
 
 ### 2.4 Drift lifecycle
 
@@ -307,11 +312,16 @@ job lease are recorded as `awaiting_approval` with no proposal, because there is
 nothing to approve that Dockyard could carry out.
 - Reconciliation does not verify that a running container actually mounts the
   volume its service declares; it verifies that the volume exists and is owned.
-- Network reconciliation covers the isolated network of each project with a live
-  application deployment. It checks existence and ownership labels only; it does
-  not verify which containers are attached to the network.
-- `deployment_stalled`, `job_lease_expired`, `container_wrong_image` and
-  `container_wrong_network` are classified but have no detector in the pass.
+- A single-container deployment has no project network, so network attachment is
+  verified only for application deployments (`deployments.network_name`).
+- The image comparison uses the immutable image id from `docker inspect` and the
+  digest recorded for the deployment or service. A deployment whose recorded
+  digest is empty (an old row) is not compared, because there is nothing to
+  compare against.
+- `deployment_stalled` uses a 5-minute idle threshold and excludes deployments
+  with a renewed build lease. A step that takes longer than 5 minutes without any
+  deployment state change and without a heartbeat can still be reported; the
+  evidence includes the idle seconds and the state so an operator can judge it.
 - Reconciliation never restarts a crashed container. A `RUNNING` deployment whose
   container exits is failed, not resurrected.
 - A Docker daemon restart has not been executed on an isolated host. Read retry,

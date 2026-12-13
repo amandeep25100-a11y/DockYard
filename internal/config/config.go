@@ -50,6 +50,9 @@ type Config struct {
 	WorkerConcurrency int
 	LeaseDuration     time.Duration
 	MetricsInterval   time.Duration
+	// StallThreshold is how long a carrier state may go without a state change
+	// and without a renewed build lease before it is reported as stalled.
+	StallThreshold time.Duration
 
 	// Resource governance. These are platform-wide bounds: a project cannot
 	// raise them, it can only wait.
@@ -100,6 +103,7 @@ func Load() (*Config, error) {
 		WorkerConcurrency:       envInt("DOCKYARD_WORKER_CONCURRENCY", 2),
 		LeaseDuration:           envDur("DOCKYARD_LEASE_DURATION", 2*time.Minute),
 		MetricsInterval:         envDur("DOCKYARD_METRICS_INTERVAL", 10*time.Second),
+		StallThreshold:          envDur("DOCKYARD_STALL_THRESHOLD", 5*time.Minute),
 		ProjectBuildConcurrency: envInt("DOCKYARD_PROJECT_BUILD_CONCURRENCY", 1),
 		MaxQueueDepth:           envInt("DOCKYARD_MAX_QUEUE", 50),
 		DiskWarnPercent:         envInt("DOCKYARD_DISK_WARN_PERCENT", 85),

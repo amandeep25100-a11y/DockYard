@@ -100,16 +100,25 @@ type ContainerView struct {
 	DeploymentState  string `json:"deployment_state"`
 	CommitSHA        string `json:"commit_sha"`
 	ImageDigest      string `json:"image_digest"`
+	// NetworkName is the isolated network the deployment expects. It is empty
+	// for a single-container deployment.
+	NetworkName string `json:"network_name"`
+	// ServiceImageDigest is the immutable digest recorded for this container's
+	// service. For a single-container deployment it is empty and ImageDigest is
+	// the expected identity.
+	ServiceImageDigest string `json:"service_image_digest"`
 }
 
 func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerView, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.id::text, c.deployment_id::text, c.docker_id, c.name, c.host_port, c.internal_port,
+		SELECT c.id::text, c.deployment_id::text, c.service_name, c.docker_id, c.name, c.host_port, c.internal_port,
 		       c.state, c.health, c.exit_code, c.restart_count, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
-		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest
+		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest,
+		       COALESCE(d.network_name,''), COALESCE(sd.image_digest,'')
 		FROM containers c
 		JOIN deployments d ON d.id=c.deployment_id
 		JOIN projects p ON p.id=d.project_id
+		LEFT JOIN service_deployments sd ON sd.deployment_id=c.deployment_id AND sd.service_name=c.service_name
 		WHERE c.removed_at IS NULL AND p.org_id=$1::uuid AND p.deleted_at IS NULL
 		ORDER BY c.created_at DESC`, orgID)
 	if err != nil {
@@ -119,10 +128,10 @@ func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerVi
 	out := []ContainerView{}
 	for rows.Next() {
 		var v ContainerView
-		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
+		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.ServiceName, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
 			&v.State, &v.Health, &v.ExitCode, &v.RestartCount, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
 			&v.ProjectID, &v.ProjectName, &v.ProjectSlug, &v.DeploymentNumber, &v.DeploymentState,
-			&v.CommitSHA, &v.ImageDigest); err != nil {
+			&v.CommitSHA, &v.ImageDigest, &v.NetworkName, &v.ServiceImageDigest); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -134,12 +143,14 @@ func (s *Store) LiveContainers(ctx context.Context, orgID string) ([]ContainerVi
 // host) rather than org-scoped.
 func (s *Store) AllLiveContainers(ctx context.Context) ([]ContainerView, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.id::text, c.deployment_id::text, c.docker_id, c.name, c.host_port, c.internal_port,
+		SELECT c.id::text, c.deployment_id::text, c.service_name, c.docker_id, c.name, c.host_port, c.internal_port,
 		       c.state, c.health, c.exit_code, c.restart_count, c.stop_reason, c.created_at, c.updated_at, c.removed_at,
-		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest
+		       p.id::text, p.name, p.slug, d.number, d.state, d.commit_sha, d.image_digest,
+		       COALESCE(d.network_name,''), COALESCE(sd.image_digest,'')
 		FROM containers c
 		JOIN deployments d ON d.id=c.deployment_id
 		JOIN projects p ON p.id=d.project_id
+		LEFT JOIN service_deployments sd ON sd.deployment_id=c.deployment_id AND sd.service_name=c.service_name
 		WHERE c.removed_at IS NULL`)
 	if err != nil {
 		return nil, err
@@ -148,10 +159,10 @@ func (s *Store) AllLiveContainers(ctx context.Context) ([]ContainerView, error) 
 	out := []ContainerView{}
 	for rows.Next() {
 		var v ContainerView
-		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
+		if err := rows.Scan(&v.ID, &v.DeploymentID, &v.ServiceName, &v.DockerID, &v.Name, &v.HostPort, &v.InternalPort,
 			&v.State, &v.Health, &v.ExitCode, &v.RestartCount, &v.StopReason, &v.CreatedAt, &v.UpdatedAt, &v.RemovedAt,
 			&v.ProjectID, &v.ProjectName, &v.ProjectSlug, &v.DeploymentNumber, &v.DeploymentState,
-			&v.CommitSHA, &v.ImageDigest); err != nil {
+			&v.CommitSHA, &v.ImageDigest, &v.NetworkName, &v.ServiceImageDigest); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
