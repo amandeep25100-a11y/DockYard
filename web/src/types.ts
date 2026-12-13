@@ -526,6 +526,72 @@ export interface Infrastructure {
   process: { uptime_seconds: number; goroutines: number };
 }
 
+// ---- Build cache (installation-level) ----
+
+export interface BuildCacheInventory {
+  available: boolean;
+  error?: string;
+  checked_at: string;
+  source: string;
+  total_bytes: number;
+  reclaimable_bytes: number;
+  records: number;
+  in_use_records: number;
+  shared_records: number;
+  unknown_last_used_records: number;
+  oldest_last_used?: string;
+  newest_last_used?: string;
+}
+
+export interface BuildCacheRecord {
+  id: string;
+  type: string;
+  description: string;
+  size: number;
+  last_used?: string;
+  usage_count: number;
+}
+
+export interface BuildCachePlan {
+  ownership: string;
+  project_scoped: boolean;
+  eligible_records: number;
+  eligible_bytes: number;
+  protected_in_use_records: number;
+  keep_storage_bytes: number;
+  max_reclaim_bytes: number;
+  records: BuildCacheRecord[];
+  truncated: boolean;
+}
+
+export interface CacheReclaim {
+  id: number;
+  actor_email: string;
+  keep_storage_bytes: number;
+  requested_max_bytes: number;
+  before_bytes: number;
+  after_bytes?: number;
+  reclaimed_bytes?: number;
+  eligible_records: number;
+  eligible_bytes: number;
+  protected_records: number;
+  status: string;
+  error?: string;
+  detail?: Record<string, unknown>;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface BuildCacheView {
+  inventory: BuildCacheInventory;
+  plan: BuildCachePlan;
+  min_keep_bytes: number;
+  recent_reclaims: CacheReclaim[];
+  last_reclaim?: CacheReclaim;
+  scope: string;
+  note: string;
+}
+
 // ---- Multi-service orchestration ----
 
 export interface ServiceDefinition {

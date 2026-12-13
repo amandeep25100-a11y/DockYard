@@ -1,5 +1,5 @@
 import type {
-  AuditLog, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence, ReconcileRun, ReconciliationView,
+  AuditLog, BuildCacheView, CacheReclaim, ConfigVersion, Deployment, DeploymentDetail, Infrastructure, Intelligence, ReconcileRun, ReconciliationView,
   IntelligenceMetrics, LogLine, Meta, Org, Overview, Project, ProjectDetail, SecurityEvent,
   ManagedVolume, RepairProposal, ServiceDeploymentRow, ServiceDetail, ServiceLogs, ServiceMetrics,
   ServicesResponse, Session, User,
@@ -169,6 +169,14 @@ export const api = {
   securityEvents: () => request<{ events: SecurityEvent[]; scope: string }>("/api/security/events"),
   auditLogs: () => request<{ logs: AuditLog[] }>("/api/audit-logs"),
   cleanupOrphans: () => request<{ removed: string[]; count: number }>("/api/system/cleanup", { method: "POST" }),
+  buildCache: () => request<BuildCacheView>("/api/system/build-cache"),
+  // Installation-level action. The server requires an explicit confirmation
+  // string, a keep budget and a maximum number of bytes to remove.
+  reclaimBuildCache: (body: { keep_storage_bytes: number; max_bytes: number }) =>
+    request<{ reclaim: CacheReclaim; result: unknown; executed: boolean; verified: boolean; error?: string }>(
+      "/api/system/build-cache/reclaim",
+      json({ confirm: "reclaim-build-cache", ...body }),
+    ),
   systemInfo: () => request<Record<string, unknown>>("/api/system/info"),
   githubStartURL: (orgId: string) => `/api/auth/github/start?org=${encodeURIComponent(orgId)}`,
 };

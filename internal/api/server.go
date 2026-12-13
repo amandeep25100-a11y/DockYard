@@ -168,6 +168,10 @@ func (s *Server) routes() {
 	m.Handle("GET /api/reconciliation", s.auth(s.reconciliation))
 	m.Handle("GET /api/system/info", s.auth(s.systemInfo))
 	m.Handle("POST /api/system/cleanup", s.auth(s.requireCSRF(s.cleanupOrphans)))
+	// Build-cache inventory and a bounded, measured reclamation. Admin-only:
+	// cache has no project ownership, so it is an installation-level action.
+	m.Handle("GET /api/system/build-cache", s.auth(s.buildCache))
+	m.Handle("POST /api/system/build-cache/reclaim", s.auth(s.requireCSRF(s.reclaimBuildCache)))
 
 	// Static dashboard (SPA fallback, never intercepts /api/)
 	m.Handle("/", s.staticHandler())

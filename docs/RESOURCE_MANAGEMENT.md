@@ -111,15 +111,63 @@ block says `available: false` with a reason, and the pressure state is
 `unavailable`. Host-wide usage is labelled as host-wide: Dockyard does not claim
 to know how much of the disk belongs to it.
 
-## 6. Cleanup
+## 6. Build cache
 
-Not implemented in this milestone: there is no automatic build-cache prune and no
-admin endpoint for one. BuildKit cache is shared with any other Docker user on
-the host, so pruning it is a host decision, not a Dockyard one. The safe manual
-procedure is `docker builder prune` on the host, which removes only cache, never
-images in use and never volumes.
+`GET /api/system/build-cache` reports the engine's own accounting from
+`/system/df`: total record bytes, unused (reclaimable) bytes, record count,
+in-use and shared counts, oldest and newest last use, and the time of the
+measurement. An administrator only: cache records carry no project ownership, so
+this is installation-level information.
 
-What Dockyard does clean up automatically is limited to containers of finished
+The response says so in `plan.ownership`. Dockyard does not claim that cache is
+project-isolated, because BuildKit does not record which project produced a
+record, and records are shared between builds.
+
+`POST /api/system/build-cache/reclaim` prunes unused cache after an explicit
+request. It requires all of:
+
+- an administrator,
+- `{"confirm":"reclaim-build-cache"}`,
+- `keep_storage_bytes` of at least 64 MiB, passed to the engine as its keep
+  budget,
+- `max_bytes`, the bounded amount the operator asks to remove.
+
+The engine prunes with `all=false`, so it keeps every record that is in use. A
+volume, a container or an image is never a prune candidate. The call takes a
+database lease so two operators cannot run at once; a second call gets
+`409 reclaim_in_progress`.
+
+The result is measured, not claimed:
+
+1. `/system/df` is read before the prune.
+2. The engine prunes unused cache.
+3. `/system/df` is read again.
+4. `reclaimed_bytes` is the difference between the two cache totals.
+5. Every volume name, every container id and every image id seen before must
+   still exist. If not, the run is recorded as `verification_failed`, not as a
+   success.
+6. If the second inventory fails, the run is recorded as
+   `verification_failed`: unmeasured is not the same as zero.
+
+The run is written to `cache_reclaims` before the engine is touched and
+completed afterwards, and an audit record is written. `docker system prune` and
+unfiltered `docker volume prune` are never used.
+
+### Limitations
+
+- Cache records can share layers, so the record-size sum can exceed the
+  de-duplicated figure `docker system df` prints. The API labels the field
+  `total_bytes` as a record sum.
+- A concurrent build can change the eligible set between the preview and the
+  run. The measurement after the run is the authoritative number.
+- `keep_storage_bytes` is a lower bound the engine keeps of the most recently
+  used cache; it is not a project or image boundary.
+- `max_bytes` is a request, not a hard cap enforced by the engine. If the engine
+  removes more, the run is recorded as `partial` with the measured bytes.
+
+## 6.1 Other cleanup
+
+What Dockyard cleans up automatically is limited to containers of finished
 deployments (see `docs/RECOVERY_AND_RECONCILIATION.md`). It never removes a
 volume, an image in use, or a container whose ownership labels do not match.
 
@@ -133,6 +181,13 @@ volume, an image in use, or a container whose ownership labels do not match.
 | Per-project limit and fairness across two projects | `TestBuildQueueIsFairAndPerProjectBounded` | integration, real PostgreSQL |
 | Queue depth and active count | same test | integration |
 | Capacity block with real measurements | `GET /api/infrastructure` against a running API | runtime |
+| Cache inventory matches a real build's new records, in-use records are protected | `TestBuildCacheInventoryUsesRealEngineData` | integration, real Docker |
+| Reclaim record lifecycle (running → measured result) | `TestCacheReclaimRecordLifecycle` | integration, real PostgreSQL |
+| Measurement, eligibility, no-eligible refusal, verification failure, engine outage | `internal/cache/cache_test.go` | unit, fake engine |
+
+Not verified on the development host: a destructive prune. The host cache is
+shared with other work, so a real prune is exercised by the unit tests with a
+fake engine and by the procedure in `docs/BUILD_CACHE.md` on a disposable host.
 
 Not verified: a real disk-exhaustion event. Inducing one on this machine would
 put the host at risk, so the thresholds are unit-tested and the gate is

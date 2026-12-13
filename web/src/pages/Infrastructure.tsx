@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { api } from "../api";
 import { bytes, clock, number, pct, timeAgo, uptime } from "../format";
 import { Button, Card, Empty, ErrorNote, Note, PageHeader, Tag, Unavailable, useToast } from "../ui";
@@ -41,6 +42,31 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
     },
     onError: (e) => toast(e instanceof Error ? e.message : "Execution failed", "bad"),
   });
+  const [showCacheRecords, setShowCacheRecords] = useState(false);
+  const cacheInfo = useQuery({
+    queryKey: ["build-cache"],
+    queryFn: api.buildCache,
+    enabled: isAdmin,
+    refetchInterval: 30000,
+  });
+  const reclaimCache = useMutation({
+    mutationFn: (v: { keep: number; max: number }) =>
+      api.reclaimBuildCache({ keep_storage_bytes: v.keep, max_bytes: v.max }),
+    onSuccess: (res) => {
+      const reclaimed = res.reclaim.reclaimed_bytes ?? 0;
+      toast(
+        res.error
+          ? `Reclaim ${res.reclaim.status.replace(/_/g, " ")}: ${res.error}`
+          : res.reclaim.status === "succeeded"
+            ? `Measured ${bytes(reclaimed)} reclaimed of cache; volumes and images verified intact.`
+            : `Reclaim ${res.reclaim.status.replace(/_/g, " ")}: ${res.error ?? "result not verified"}`,
+        res.verified ? "ok" : "bad",
+      );
+      void qc.invalidateQueries({ queryKey: ["build-cache"] });
+      void qc.invalidateQueries({ queryKey: ["infrastructure"] });
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "Reclaim failed", "bad"),
+  });
   const cleanup = useMutation({
     mutationFn: api.cleanupOrphans,
     onSuccess: (res) => {
@@ -52,6 +78,14 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
 
   if (infra.isError) return <ErrorNote error={infra.error} />;
   const d = infra.data;
+  const cache = cacheInfo.data;
+  const cacheInv = cache?.inventory;
+  const reclaimable = cacheInv?.reclaimable_bytes ?? 0;
+  // Bounded request: at most 1 GiB per action, and the engine keeps at least
+  // the operator minimum. Nothing here targets a project, because cache has no
+  // project ownership.
+  const maxReclaim = Math.min(reclaimable, 1 << 30);
+  const keepBudget = cache && cacheInv ? Math.max(cache.min_keep_bytes, cacheInv.total_bytes - maxReclaim) : 0;
 
   return (
     <>
@@ -78,6 +112,103 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
             </dl>
             <p className="hint">{d.build.isolation}</p>
           </Card>
+
+          {isAdmin ? (
+            <Card
+              title="Build cache"
+              subtitle="Measured from the Docker engine (/system/df). Installation-level: cache records carry no project ownership"
+              actions={
+                <Button
+                  variant="secondary"
+                  loading={reclaimCache.isPending}
+                  disabled={!cacheInv?.available || reclaimable === 0}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Prune unused build cache now?\n\nThe engine keeps at least ${bytes(keepBudget)} of recent cache and can remove at most ${bytes(maxReclaim)}. Unused records only: records in use are protected by the engine. Volumes, images and containers are never pruned.\n\nThis is an installation-level action. It cannot target one project.`,
+                      )
+                    ) {
+                      reclaimCache.mutate({ keep: keepBudget, max: maxReclaim });
+                    }
+                  }}
+                >
+                  Reclaim unused cache
+                </Button>
+              }
+            >
+              {cacheInfo.isError ? (
+                <ErrorNote error={cacheInfo.error} />
+              ) : !cache ? (
+                <div className="skeleton" aria-hidden="true" />
+              ) : !cacheInv?.available ? (
+                <>
+                  <Note tone="warn">
+                    Cache inventory is unavailable: {cacheInv?.error ?? "the engine did not answer"}. No number is shown
+                    because none was measured.
+                  </Note>
+                  <p className="hint">{cache.note}</p>
+                </>
+              ) : (
+                <>
+                  <dl className="kv">
+                    <div><dt>Cache size (record sum)</dt><dd className="mono">{bytes(cacheInv.total_bytes)}</dd></div>
+                    <div><dt>Reclaimable (unused)</dt><dd className="mono">{bytes(cacheInv.reclaimable_bytes)}</dd></div>
+                    <div><dt>Records</dt><dd className="mono">{cacheInv.records} · {cacheInv.in_use_records} in use · {cacheInv.shared_records} shared</dd></div>
+                    <div><dt>Last used</dt><dd>{cacheInv.newest_last_used ? timeAgo(cacheInv.newest_last_used) : <Unavailable>none reported</Unavailable>}{cacheInv.oldest_last_used ? ` · oldest ${timeAgo(cacheInv.oldest_last_used)}` : ""}</dd></div>
+                    <div><dt>Unknown last use</dt><dd className="mono">{cacheInv.unknown_last_used_records} record(s)</dd></div>
+                    <div><dt>Measured</dt><dd>{timeAgo(cacheInv.checked_at)} · {cacheInv.source}</dd></div>
+                  </dl>
+                  <p className="hint">
+                    {cache.plan.ownership} A prune keeps at least the operator budget and removes only records the
+                    engine reports as unused; a concurrent build can change the eligible set, so the result is measured
+                    before and after and is never taken from the engine's own claim.
+                  </p>
+                  {cache.last_reclaim ? (
+                    <p className="hint">
+                      Last attempt: {cache.last_reclaim.status.replace(/_/g, " ")} by {cache.last_reclaim.actor_email || "unknown"} ·
+                      requested max {bytes(cache.last_reclaim.requested_max_bytes)} · measured reclaimed{" "}
+                      {cache.last_reclaim.reclaimed_bytes !== undefined && cache.last_reclaim.reclaimed_bytes !== null
+                        ? bytes(cache.last_reclaim.reclaimed_bytes)
+                        : "not measured"}
+                      {cache.last_reclaim.error ? ` · ${cache.last_reclaim.error}` : ""}
+                    </p>
+                  ) : (
+                    <p className="hint">No reclamation has run on this installation.</p>
+                  )}
+                  <div className="row-actions">
+                    <Button variant="secondary" onClick={() => setShowCacheRecords((v) => !v)}>
+                      {showCacheRecords ? "Hide eligible records" : `Preview ${cache.plan.eligible_records} eligible record(s)`}
+                    </Button>
+                  </div>
+                  {showCacheRecords && (
+                    cache.plan.records.length === 0 ? (
+                      <Empty>No unused cache record is eligible.</Empty>
+                    ) : (
+                      <div className="table-wrap">
+                        <table className="table">
+                          <caption className="sr-only">Unused build-cache records, newest first</caption>
+                          <thead>
+                            <tr><th scope="col">Record</th><th scope="col">Type</th><th scope="col">Size</th><th scope="col">Last used</th><th scope="col">Uses</th></tr>
+                          </thead>
+                          <tbody>
+                            {cache.plan.records.map((rec) => (
+                              <tr key={rec.id}>
+                                <td className="mono break">{rec.description || rec.id}</td>
+                                <td className="mono">{rec.type}</td>
+                                <td className="mono">{bytes(rec.size)}</td>
+                                <td>{rec.last_used ? timeAgo(rec.last_used) : <Unavailable>unknown</Unavailable>}</td>
+                                <td className="mono">{rec.usage_count}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  )}
+                </>
+              )}
+            </Card>
+          ) : null}
 
           <Card title="Reconciliation" subtitle="Policy-driven: detect, classify, then repair only what the policy allows">
             {!rec.data?.last ? (
