@@ -221,6 +221,12 @@ func (s *Server) drift(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
+	// Host-wide memory, database pool and disk values are installation-level.
+	// They were readable by every authenticated tenant; they are not any more.
+	if !user(r).IsAdmin {
+		forbidden(w, "admin_required", "installation information is administrator-only")
+		return
+	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	stat := s.St.Pool().Stat()

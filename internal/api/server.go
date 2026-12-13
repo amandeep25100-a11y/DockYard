@@ -167,6 +167,9 @@ func (s *Server) routes() {
 	m.Handle("GET /api/drift", s.auth(s.drift))
 	m.Handle("GET /api/reconciliation", s.auth(s.reconciliation))
 	m.Handle("GET /api/system/info", s.auth(s.systemInfo))
+	// One admin read for Docker, PostgreSQL, queue, worker, backup age and
+	// release evidence. It contains no secret.
+	m.Handle("GET /api/system/diagnostics", s.auth(s.diagnostics))
 	m.Handle("POST /api/system/cleanup", s.auth(s.requireCSRF(s.cleanupOrphans)))
 	// Build-cache inventory and a bounded, measured reclamation. Admin-only:
 	// cache has no project ownership, so it is an installation-level action.

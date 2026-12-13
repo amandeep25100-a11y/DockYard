@@ -227,6 +227,7 @@ export function InfrastructurePage({ isAdmin }: { isAdmin: boolean }) {
                   <div><dt>Open drift</dt><dd>{rec.data.counts.open} total · {rec.data.counts.critical} critical</dd></div>
                   <div><dt>Needs approval</dt><dd>{rec.data.counts.approval_required}</dd></div>
                   <div><dt>Needs a person</dt><dd>{rec.data.counts.manual_required}</dd></div>
+                  <div><dt>Installation-level</dt><dd>{rec.data.counts.installation} open outside this workspace (count only; the rows are not shown to a tenant)</dd></div>
                   <div><dt>Repairs</dt><dd>{rec.data.last.repairs_verified} verified of {rec.data.last.repairs_attempted} attempted{rec.data.last.repairs_failed > 0 ? ` · ${rec.data.last.repairs_failed} failed` : ""}</dd></div>
                 </dl>
                 {rec.data.drifts.length > 0 && (

@@ -172,6 +172,7 @@ Runtime actions are asynchronous: the API writes a `runtime_jobs` row and return
 | GET | `/api/reconciliation` | Last reconciliation pass, recent passes, open difference count |
 | GET | `/api/system/info` | Versions, configuration flags, build/run limits |
 | POST | `/api/system/cleanup` | Removes containers of terminal deployments and orphaned build dirs |
+| GET | `/api/system/diagnostics` | Docker, database, queue, workers, backups, release evidence (administrator only) |
 | GET | `/api/system/build-cache` | Build-cache inventory from the engine (administrator only) |
 | POST | `/api/system/build-cache/reclaim` | Bounded, measured prune of unused build cache (administrator only) |
 | GET | `/api/security/events` | Authentication and security events (`limit`, `before`) |

@@ -68,6 +68,11 @@ type Config struct {
 	GitHubBaseURL       string
 	GitHubOAuthBaseURL  string
 
+	// Operator evidence. Both are optional and are reported as unavailable
+	// when unset, never guessed.
+	BackupDir  string // directory that holds database and volume backups
+	ReleaseDir string // directory that holds the release manifest and signature
+
 	// Limits
 	RateLimitPerMinute int
 	MaxBodyBytes       int64
@@ -113,6 +118,8 @@ func Load() (*Config, error) {
 		GitHubWebhookSecret:     env("GITHUB_WEBHOOK_SECRET", ""),
 		GitHubBaseURL:           env("GITHUB_BASE_URL", "https://api.github.com"),
 		GitHubOAuthBaseURL:      env("GITHUB_OAUTH_BASE_URL", "https://github.com"),
+		BackupDir:               env("DOCKYARD_BACKUP_DIR", "./backups"),
+		ReleaseDir:              env("DOCKYARD_RELEASE_DIR", ""),
 		RateLimitPerMinute:      envInt("DOCKYARD_RATE_LIMIT", 240),
 		MaxBodyBytes:            int64(envInt("DOCKYARD_MAX_BODY_BYTES", 1<<20)),
 	}
