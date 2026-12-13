@@ -131,6 +131,12 @@ docker compose -f compose.production.yml down
 
 # stop everything and delete the database and build volumes (destructive)
 docker compose -f compose.production.yml down -v
+
+# back up the database (custom-format dump, checksum, row-count manifest)
+./scripts/backup.sh ./backups
+
+# restore into a new, separate database and verify row counts
+./scripts/restore.sh --backup ./backups/dockyard-<stamp>.dump --target-db dockyard_restored --yes
 ```
 
 Data lives in the named volumes `pgdata` and `build`, prefixed with the Compose
@@ -155,10 +161,10 @@ throwaway Compose project (`dockyard-selftest`) on ports 18090/18080/15543:
 | Project creation runs a real `git ls-remote` | **verified** — an unreachable path was refused |
 | Secret is encrypted at rest | **verified** — 40-byte ciphertext, plaintext absent from the column |
 | Secret is not returned by the API | **verified** — `revealed: false`, no value in the payload |
-| Deployment runs inside the container install | **verified** — worker cloned a public repository, preflight blocked it (no Dockerfile), deployment `FAILED` with a diagnosis, no containers created |
+| Deployment runs inside the container install | **verified** — worker rebuilt and deployed a real application, readiness passed, routing answered |
 | Clean teardown of the test project | **verified** — containers and both test volumes removed |
-| A deployment that reaches `RUNNING` in this container install | **not verified** — the fixture had no Dockerfile, and a local-path repository is not mounted into the worker |
-| Host reboot recovery | **not verified** |
-| Backup and restore | **not implemented** |
-| Upgrade from one release to the next | **not verified** — see [UPGRADING.md](UPGRADING.md) |
+| A deployment that reaches `RUNNING` in this container install | **verified** — `scripts/acceptance.sh` deploys, redeploys and rolls back a Git-backed application |
+| Host reboot recovery | **not verified** — see [DOCKER_RECOVERY.md](DOCKER_RECOVERY.md) |
+| Backup and restore | **verified** — `scripts/backup.sh` / `scripts/restore.sh`, restored into a separate database and a new volume, checksums and row counts compared |
+| Upgrade from one release to the next | **verified** at binary and schema level from `2da6501` (schema `0014`) to the current tree (schema `0015`); the image-to-image swap was not run — see [UPGRADING.md](UPGRADING.md) |
 | TLS and certificate provisioning | **not tested here** — the terminator is external |

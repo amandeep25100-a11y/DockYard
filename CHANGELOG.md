@@ -3,6 +3,50 @@
 All notable changes to Dockyard. The project is pre-1.0 and follows a
 hand-maintained changelog rather than generated release notes.
 
+## [Unreleased] — release hardening
+
+See `docs/BUILD_CACHE.md`, `docs/RELEASE_SIGNING.md`, `docs/DIAGNOSTICS.md` and
+`docs/UPGRADING.md` for the procedures and the evidence of each item.
+
+### Added
+
+- Build-cache inventory read from `/system/df` (`GET /api/system/build-cache`),
+  with per-record size, last use, in-use/shared flags, unknown values kept
+  distinct from zero, and a measured reclamation (`POST
+  /api/system/build-cache/reclaim`) that previews the eligible set, keeps an
+  operator budget, deletes only records the engine reports as unused and
+  reports bytes measured before and after, never the engine's own claim. Cache
+  records carry no project ownership, so the action is installation-level and
+  admin-only.
+- Key-based Cosign signing and verification of a canonical release statement
+  (`scripts/release-statement.sh`, `sign-release.sh`, `verify-release.sh`). The
+  statement binds the image digest, commit, SBOM checksums and scan results;
+  verification checks the signer identity, digest and statement checksum and
+  `DOCKYARD_REQUIRE_SIGNATURE=1` makes a production release fail closed.
+- Drift detectors for container image mismatch (immutable image id), network
+  attachment (network, DNS aliases, unexpected attachments), stalled
+  deployments (age with a progressing-state exemption) and expired job leases
+  (database clock), plus policy entries. Wrong image and wrong network remain
+  manual-only because no verified executor exists.
+- `GET /api/system/diagnostics` for administrators: Docker and PostgreSQL
+  reachability, queue depth, worker leases, the last reconciliation pass, disk,
+  backup age and release evidence, each with an explicit unavailable reason.
+
+### Changed
+
+- `GET /api/system/info` is administrator-only; it no longer exposes host disk,
+  memory and pool values to ordinary members.
+- The Go module and image builder use Go 1.27.5. Go 1.27.4 had five reachable
+  standard-library vulnerabilities (`govulncheck`).
+
+### Verified
+
+- Full signed release gate and the production acceptance suite against this
+  tree, including build-cache inventory and diagnostics steps.
+- Upgrade rehearsal from `2da6501` (schema `0014`) to this tree (schema `0015`):
+  login, project, volume association, secret decryption and a new deployment
+  survived; the backup restored into a separate database with matching rows.
+
 ## [Unreleased] — drift inventory closed for this installation
 
 See `docs/RECOVERY_AND_RECONCILIATION.md` §8.1 for the evidence and the exact
