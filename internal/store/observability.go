@@ -243,13 +243,13 @@ func (s *Store) OpenDrifts(ctx context.Context, orgID string, limit int) ([]Drif
 // ---- retention ----
 
 func (s *Store) Prune(ctx context.Context, buildLogDays, runtimeLogDays, metricDays int) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM build_logs WHERE created_at < now() - ($1 || ' days')::interval`, buildLogDays); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM build_logs WHERE created_at < now() - make_interval(days => $1::int)`, buildLogDays); err != nil {
 		return err
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM runtime_logs WHERE ts < now() - ($1 || ' days')::interval`, runtimeLogDays); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM runtime_logs WHERE ts < now() - make_interval(days => $1::int)`, runtimeLogDays); err != nil {
 		return err
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM deployment_metrics WHERE ts < now() - ($1 || ' days')::interval`, metricDays); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM deployment_metrics WHERE ts < now() - make_interval(days => $1::int)`, metricDays); err != nil {
 		return err
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM webhook_deliveries WHERE received_at < now() - interval '30 days'`); err != nil {

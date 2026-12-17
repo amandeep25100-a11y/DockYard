@@ -48,8 +48,16 @@ func Open(ctx context.Context, dsn string, box *secrets.Box, log *slog.Logger) (
 func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
-// Migrate applies embedded migrations in filename order. It is safe to run on
-// every boot: applied versions are recorded in schema_migrations.
+// MigrationLockID is the PostgreSQL session-level advisory-lock key that
+// serializes schema migrations across every Dockyard process that shares a
+// database. It is the ASCII value of "Dockyard" (0x446f636b79617264) and must
+// not change while an existing database may still be migrated.
+const MigrationLockID int64 = 0x446f636b79617264
+
+// Migrate applies embedded migrations in filename order. It is safe to run
+// concurrently from the API and worker: a dedicated connection holds a
+// session-level advisory lock across the whole migration sequence. Applied
+// versions are recorded in schema_migrations.
 func (s *Store) Migrate(ctx context.Context) error {
 	entries, err := migrations.FS.ReadDir(".")
 	if err != nil {
@@ -62,13 +70,62 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	sort.Strings(names)
+
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("migration lock connection: %w", err)
+	}
+	locked := false
+	discarded := false
+	defer func() {
+		if discarded {
+			return
+		}
+		if !locked {
+			conn.Release()
+			return
+		}
+		// The migration context may already be canceled. Release the session
+		// lock with a fresh, bounded context; if it cannot be released safely,
+		// discard the session instead of returning a locked connection to the
+		// pool.
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var unlocked bool
+		err := conn.QueryRow(releaseCtx, `SELECT pg_advisory_unlock($1)`, MigrationLockID).Scan(&unlocked)
+		if err != nil || !unlocked {
+			if s.Log != nil {
+				s.Log.Warn("migration lock release failed; discarding connection", "error", err, "unlocked", unlocked)
+			}
+			discardConn(conn)
+			return
+		}
+		conn.Release()
+	}()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, MigrationLockID); err != nil {
+		// A canceled wait can race with the server granting the lock, so close
+		// this session rather than returning a possibly locked connection.
+		discardConn(conn)
+		discarded = true
+		return fmt.Errorf("migration lock acquire: %w", err)
+	}
+	locked = true
+
+	// Create the version table before inspecting it. This is identical to the
+	// definition in 0001_init.sql and makes the first migration work without
+	// parsing database error strings.
+	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version     text PRIMARY KEY,
+		applied_at  timestamptz NOT NULL DEFAULT now()
+	)`); err != nil {
+		return fmt.Errorf("migration table: %w", err)
+	}
+
 	for _, name := range names {
 		var exists bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, name).Scan(&exists); err != nil {
-			// schema_migrations may not exist on the very first run.
-			if !strings.Contains(err.Error(), "schema_migrations") {
-				return err
-			}
+		if err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, name).Scan(&exists); err != nil {
+			return fmt.Errorf("migration %s check: %w", name, err)
 		}
 		if exists {
 			continue
@@ -77,26 +134,35 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		tx, err := s.pool.Begin(ctx)
+		tx, err := conn.Begin(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("migration %s begin: %w", name, err)
 		}
 		if _, err := tx.Exec(ctx, string(body)); err != nil {
 			_ = tx.Rollback(ctx)
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1) ON CONFLICT DO NOTHING`, name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, name); err != nil {
 			_ = tx.Rollback(ctx)
 			return fmt.Errorf("migration %s record: %w", name, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return err
+			return fmt.Errorf("migration %s commit: %w", name, err)
 		}
 		if s.Log != nil {
 			s.Log.Info("migration applied", "version", name)
 		}
 	}
 	return nil
+}
+
+// discardConn closes the underlying PostgreSQL session without returning it
+// to the pool. Use it when a session-level advisory lock may remain held.
+func discardConn(conn *pgxpool.Conn) {
+	raw := conn.Hijack()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = raw.Close(ctx)
 }
 
 func (s *Store) withTx(ctx context.Context, fn func(pgx.Tx) error) error {

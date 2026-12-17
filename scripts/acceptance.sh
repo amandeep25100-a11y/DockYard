@@ -18,6 +18,19 @@
 #
 # It does not restart the Docker daemon, does not scan the image for CVEs (that
 # is the CI security job) and does not push or publish anything.
+#
+# Acceptance addresses are independent of the production addresses in
+# deploy/.env (which is read for credentials and copied to a temporary file,
+# never modified):
+#   DOCKYARD_ACCEPT_PROJECT        Compose project (default dockyard-accept)
+#   DOCKYARD_ACCEPT_VERSION        image tag (default acceptance)
+#   DOCKYARD_ACCEPT_API_ADDR       API bind/URL (default 127.0.0.1:18190)
+#   DOCKYARD_ACCEPT_PROXY_ADDR     proxy bind/URL (default 127.0.0.1:18180)
+#   DOCKYARD_ACCEPT_POSTGRES_ADDR  PostgreSQL bind/host (default 127.0.0.1:15532)
+#   DOCKYARD_ACCEPT_PUBLIC_HOST    application host suffix (default localhost)
+#   DOCKYARD_ACCEPT_GIT_PORT       test Git HTTP port (default 18099)
+#
+# An occupied acceptance port is refused before Compose is touched.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,26 +42,149 @@ if [ "$PROJECT" = "dockyard" ]; then
   echo "refusing: $PROJECT is the production Compose project; this run deletes its volumes" >&2
   exit 2
 fi
-COMPOSE=(docker compose -p "$PROJECT" -f deploy/compose.production.yml)
-WORK="$(mktemp -d /tmp/dockyard-accept.XXXXXX)"
-JAR="$WORK/jar"
-GIT_PORT="${DOCKYARD_ACCEPT_GIT_PORT:-18099}"
-GIT_SERVER_PID=""
-
-# Ports and credentials come from the same file the stack uses.
-set -a
-# shellcheck disable=SC1091
-. deploy/.env
-set +a
-API="http://${DOCKYARD_API_ADDR}"
-PROXY="http://${DOCKYARD_PROXY_ADDR}"
-PG_CONTAINER="${PROJECT}-postgres-1"
-PG_PORT="${POSTGRES_PORT:-55432}"
-PUBLIC_HOST="${DOCKYARD_PUBLIC_HOST:-localhost}"
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
+refuse() { printf '\nREFUSED: %s\n' "$1" >&2; exit 2; }
 ok()   { printf '   ok: %s\n' "$1"; }
+
+BASE_ENV="${DOCKYARD_ACCEPT_BASE_ENV:-$ROOT/deploy/.env}"
+[ -f "$BASE_ENV" ] || refuse "missing $BASE_ENV; copy deploy/.env.production.example to deploy/.env first"
+
+# Credentials and deployment defaults come from the operator's env file.
+# Acceptance overrides are written to a separate temporary copy below.
+# Do not export the base file here: its production addresses must not override
+# the acceptance addresses during Compose interpolation.
+# shellcheck disable=SC1090
+. "$BASE_ENV"
+
+API_ADDR="${DOCKYARD_ACCEPT_API_ADDR:-127.0.0.1:18190}"
+PROXY_ADDR="${DOCKYARD_ACCEPT_PROXY_ADDR:-127.0.0.1:18180}"
+POSTGRES_ADDR="${DOCKYARD_ACCEPT_POSTGRES_ADDR:-127.0.0.1:15532}"
+PUBLIC_HOST="${DOCKYARD_ACCEPT_PUBLIC_HOST:-localhost}"
+GIT_PORT="${DOCKYARD_ACCEPT_GIT_PORT:-18099}"
+ACCEPT_VERSION="${DOCKYARD_ACCEPT_VERSION:-acceptance}"
+
+valid_addr() { # host:port
+  local host=${1%:*} port=${1##*:}
+  [ -n "$host" ] && [ "$host" != "$1" ] || return 1
+  case "$port" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$port" -ge 1 ] && [ "$port" -le 65535 ]
+}
+valid_addr "$API_ADDR" || refuse "DOCKYARD_ACCEPT_API_ADDR must be host:port with a port from 1 to 65535 (got '$API_ADDR')"
+valid_addr "$PROXY_ADDR" || refuse "DOCKYARD_ACCEPT_PROXY_ADDR must be host:port with a port from 1 to 65535 (got '$PROXY_ADDR')"
+valid_addr "$POSTGRES_ADDR" || refuse "DOCKYARD_ACCEPT_POSTGRES_ADDR must be host:port with a port from 1 to 65535 (got '$POSTGRES_ADDR')"
+case "$GIT_PORT" in ''|*[!0-9]*) refuse "DOCKYARD_ACCEPT_GIT_PORT must be a port number (got '$GIT_PORT')" ;; esac
+[ "$GIT_PORT" -ge 1 ] && [ "$GIT_PORT" -le 65535 ] || refuse "DOCKYARD_ACCEPT_GIT_PORT is out of range (got '$GIT_PORT')"
+
+# Fail before Compose or cleanup can touch anything if an address is occupied.
+declare -A USED_ADDRS=()
+check_free_addr() { # label, host:port, env name
+  local label=$1 addr=$2 var=$3 host port key
+  host=${addr%:*}
+  port=${addr##*:}
+  key="$host:$port"
+  if [ -n "${USED_ADDRS[$key]:-}" ]; then
+    refuse "$label address $addr is also configured for another acceptance service; set $var independently"
+  fi
+  USED_ADDRS[$key]=1
+  if ! python3 - "$host" "$port" <<'PY'
+import socket
+import sys
+
+host, port = sys.argv[1], int(sys.argv[2])
+family = socket.AF_INET6 if ":" in host else socket.AF_INET
+sock = socket.socket(family, socket.SOCK_STREAM)
+try:
+    sock.bind((host, port))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+  then
+    refuse "$label port $addr is already in use; stop the listener or set $var to a free address"
+  fi
+}
+check_free_addr "API" "$API_ADDR" DOCKYARD_ACCEPT_API_ADDR
+check_free_addr "proxy" "$PROXY_ADDR" DOCKYARD_ACCEPT_PROXY_ADDR
+check_free_addr "PostgreSQL" "$POSTGRES_ADDR" DOCKYARD_ACCEPT_POSTGRES_ADDR
+check_free_addr "git server" "127.0.0.1:$GIT_PORT" DOCKYARD_ACCEPT_GIT_PORT
+
+API="http://${API_ADDR}"
+PROXY="http://${PROXY_ADDR}"
+PG_CONTAINER="${PROJECT}-postgres-1"
+PG_PORT="${POSTGRES_ADDR##*:}"
+PG_BIND_ADDR="${POSTGRES_ADDR%:*}"
+DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_ADDR}/${POSTGRES_DB}?sslmode=disable"
+
+WORK="$(mktemp -d /tmp/dockyard-accept.XXXXXX)"
+chmod 700 "$WORK"
+JAR="$WORK/jar"
+ACCEPT_ENV="$WORK/accept.env"
+
+# Derive an isolated Compose environment file from deploy/.env. The operator's
+# file is never modified, and each overridden key is written once so env_file
+# has no duplicate entries.
+ACCEPT_VERSION="$ACCEPT_VERSION" \
+ACCEPT_API_ADDR="$API_ADDR" \
+ACCEPT_PROXY_ADDR="$PROXY_ADDR" \
+ACCEPT_PROXY_PORT="${PROXY_ADDR##*:}" \
+ACCEPT_PUBLIC_HOST="$PUBLIC_HOST" \
+ACCEPT_POSTGRES_BIND_ADDR="$PG_BIND_ADDR" \
+ACCEPT_POSTGRES_PORT="$PG_PORT" \
+ACCEPT_DATABASE_URL="$DATABASE_URL" \
+python3 - "$BASE_ENV" "$ACCEPT_ENV" <<'PY'
+import os
+import sys
+
+base, out_path = sys.argv[1], sys.argv[2]
+overrides = {
+    "DOCKYARD_VERSION": os.environ["ACCEPT_VERSION"],
+    "DOCKYARD_API_ADDR": os.environ["ACCEPT_API_ADDR"],
+    "DOCKYARD_API_BASE_URL": "http://" + os.environ["ACCEPT_API_ADDR"],
+    "DOCKYARD_PROXY_ADDR": os.environ["ACCEPT_PROXY_ADDR"],
+    "DOCKYARD_PROXY_PORT": os.environ["ACCEPT_PROXY_PORT"],
+    "DOCKYARD_PUBLIC_HOST": os.environ["ACCEPT_PUBLIC_HOST"],
+    "DOCKYARD_COOKIE_SECURE": "false",
+    "POSTGRES_BIND_ADDR": os.environ["ACCEPT_POSTGRES_BIND_ADDR"],
+    "POSTGRES_PORT": os.environ["ACCEPT_POSTGRES_PORT"],
+    "DATABASE_URL": os.environ["ACCEPT_DATABASE_URL"],
+}
+seen = set()
+with open(base, encoding="utf-8") as src, open(out_path, "w", encoding="utf-8") as dst:
+    for line in src.read().splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in overrides:
+                if key not in seen:
+                    dst.write(f"{key}={overrides[key]}\n")
+                    seen.add(key)
+                continue
+        dst.write(line if line.endswith("\n") else line + "\n")
+    for key, value in overrides.items():
+        if key not in seen:
+            dst.write(f"{key}={value}\n")
+PY
+chmod 600 "$ACCEPT_ENV"
+# Export the acceptance values so Compose interpolation, container env_file,
+# health checks, test clients and cleanup all see the same configuration even
+# if the caller's shell has other Dockyard variables exported.
+export POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
+export DOCKYARD_VERSION="$ACCEPT_VERSION"
+export DOCKYARD_API_ADDR="$API_ADDR"
+export DOCKYARD_API_BASE_URL="http://${API_ADDR}"
+export DOCKYARD_PROXY_ADDR="$PROXY_ADDR"
+export DOCKYARD_PROXY_PORT="${PROXY_ADDR##*:}"
+export DOCKYARD_PUBLIC_HOST="$PUBLIC_HOST"
+export DOCKYARD_COOKIE_SECURE=false
+export POSTGRES_BIND_ADDR="$PG_BIND_ADDR"
+export POSTGRES_PORT="$PG_PORT"
+export DATABASE_URL
+export DOCKYARD_COMPOSE_ENV_FILE="$ACCEPT_ENV"
+COMPOSE=(docker compose --env-file "$ACCEPT_ENV" -p "$PROJECT" -f deploy/compose.production.yml)
+GIT_SERVER_PID=""
 
 cleanup() {
   local status=$?
@@ -256,7 +392,7 @@ step "9. master-key rotation"
 KEYS="$WORK/dockyard-keys"
 go build -o "$KEYS" ./cmd/dockyard-keys
 export DOCKYARD_ENCRYPTION_KEY_FILE="$ROOT/deploy/secrets/encryption.key"
-export DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$PG_PORT/$POSTGRES_DB?sslmode=disable"
+export DATABASE_URL
 "$KEYS" add --version 2 --generate >/dev/null
 "${COMPOSE[@]}" restart api worker proxy >/dev/null
 wait_http "$API/healthz" 90 || fail "API did not return after the keyring change"
@@ -301,7 +437,7 @@ ok "last pass ok, open differences: $(echo "$rec" | json 'd["open_drift"]')"
 
 # ---------------------------------------------------------------------------
 step "12. database backup and restore into an isolated database"
-cp deploy/.env "$WORK/env"
+cp "$ACCEPT_ENV" "$WORK/env"
 echo "DOCKYARD_DB_CONTAINER=$PG_CONTAINER" >>"$WORK/env"
 DOCKYARD_ENV_FILE="$WORK/env" ./scripts/backup.sh "$WORK/backups" >/dev/null
 BACKUP=$(ls -t "$WORK"/backups/*.dump | head -1)
@@ -313,7 +449,7 @@ live=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -A
 restored=$(docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d dockyard_accept_restore -Atc "SELECT count(*) FROM env_vars")
 [ "$live" = "$restored" ] || fail "restored env_vars count $restored differs from live $live"
 ok "row counts match ($restored env_vars)"
-restored_value=$(DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$PG_PORT/dockyard_accept_restore?sslmode=disable" \
+restored_value=$(DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@${POSTGRES_ADDR}/dockyard_accept_restore?sslmode=disable" \
   DOCKYARD_ENCRYPTION_KEY_FILE=./deploy/secrets/encryption.key \
   go run ./cmd/dockyard-keys verify 2>&1 | tail -1)
 case "$restored_value" in *"verified:"*) ok "restored secrets decrypt: $restored_value" ;; *) fail "restored secrets did not decrypt: $restored_value" ;; esac
