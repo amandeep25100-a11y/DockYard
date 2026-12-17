@@ -42,7 +42,7 @@ func (w *Worker) proposeNetworkRepair(ctx context.Context, f store.Finding) {
 		return
 	}
 	prop, err := proposals.Build(proposals.Input{
-		ProjectID: f.ProjectID, DeploymentID: f.DeploymentID,
+		ProjectID:   f.ProjectID,
 		SymptomCode: string(f.Code), RootCauseCode: "project_network_absent",
 		Evidence: map[string]any{
 			"finding":              f.Detail,

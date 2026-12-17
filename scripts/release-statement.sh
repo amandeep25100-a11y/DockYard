@@ -22,6 +22,18 @@ import datetime, hashlib, json, os, sys
 
 out = sys.argv[1]
 manifest = json.load(open(os.path.join(out, "manifest.json")))
+
+# Required manifest fields must be present before the statement is generated.
+for field in ("version", "commit", "image", "image_id"):
+    if not manifest.get(field):
+        raise SystemExit(f"release statement: manifest field {field!r} is empty")
+build_meta = manifest.get("build") or {}
+go_version = build_meta.get("go_version")
+platform = build_meta.get("platform")
+if not go_version:
+    raise SystemExit("release statement: build.go_version is empty; rebuild the manifest from the image")
+if not platform:
+    raise SystemExit("release statement: build.platform is empty; rebuild the manifest from the image")
 sboms = {}
 for name in ("go.cdx.json", "frontend.cdx.json", "image.cdx.json"):
     path = os.path.join(out, "sbom", name)
@@ -57,7 +69,8 @@ statement = {
     "image_id": manifest.get("image_id"),
     "image_digest": manifest.get("image_digest"),
     "build": {
-        "go_version": os.environ.get("DOCKYARD_GO_VERSION", ""),
+        "go_version": go_version,
+        "platform": platform,
     },
     "scanners": {
         "govulncheck": manifest.get("govulncheck"),

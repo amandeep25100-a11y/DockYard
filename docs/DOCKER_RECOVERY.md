@@ -89,19 +89,29 @@ or restart the engine on the host, and it does not interrupt the user's
 containers. That is a real outage from the client's point of view, but it is not
 the same as a daemon restart.
 
-## 6. What is NOT tested, and how to test it
+## 6. Disposable daemon rehearsal and what is still NOT tested
 
-These require root on a disposable host. They are not claimed as verified.
+On 17 December 2026 the scenarios below were exercised against a real Docker
+daemon in a disposable Docker-in-Docker container. The host daemon, its cache
+and its containers were not touched.
+
+| Scenario | Result |
+|---|---|
+| Docker daemon restart during a deployment | **verified** — the engine was stopped while a deployment was `BUILDING`; the deployment failed with `build worker lease expired; the build was interrupted` and a replacement deployment was queued and reached `RUNNING` with its container on the restarted engine. No deployment stayed `RUNNING` without a container. |
+| Volume survives a daemon restart | **verified** — a marker written to a managed volume had the same sha256 before and after the restart. |
+| Routing and health recover after restart | **verified** — readiness returned to `200`, the next reconciliation pass reported `ok=true, docker_available=true`, the `docker_unavailable` drift closed with a resolved timestamp, a new deployment reached `RUNNING` and the proxy served it. |
+| API behavior during the outage | **verified** — `GET /api/health/live` stayed `200`; `GET /api/health` returned `503` with `docker: unreachable`, `status: degraded`; a normal deployment on the engine failed with its exit code (143) once the engine stopped. |
+
+The following still require a real host and are not claimed as verified:
 
 | Scenario | Procedure |
 |---|---|
-| Docker daemon restart during a deployment | On a disposable host: start a deployment, wait for `BUILDING`, run `sudo systemctl restart docker`, then watch `GET /api/deployments/{id}`. The expected result is `FAILED` with a Docker error, or a retry that completes; never a silent `RUNNING` without a container. |
-| Volume survives a daemon restart | Deploy with a managed volume, write a file, restart Docker, redeploy, compare the file checksum. |
-| Routing and health recover after restart | After the restart, confirm `GET /api/projects/{id}/traffic` and `/health` return the live container, and the application answers through the proxy. |
-| Worker killed mid-deployment | `kill -9` the worker during `BUILDING`. Expected: the lease expires, the deployment is failed with a reason, and a replacement is queued within the attempt bound. |
+| Host reboot or `systemctl restart docker` | On a disposable host: reboot or restart the host daemon and repeat the checks above against the host installation. A Docker-in-Docker daemon restart is not a host reboot. |
+| Worker killed mid-deployment | `kill -9` the worker during `BUILDING`. Expected: the lease expires, the deployment is failed with a reason, and a replacement is queued within the attempt bound. The lease-expiry path after an engine restart was exercised; a direct worker kill was not. |
 
-Until one of these is run on an isolated host, `docs/RECOVERY_AND_RECONCILIATION.md`
-describes the design, and this document states the gap.
+Until the host-level scenario is run on an isolated host,
+`docs/RECOVERY_AND_RECONCILIATION.md` describes the design, and this document
+states the remaining gap.
 
 ## 7. Operator procedure
 

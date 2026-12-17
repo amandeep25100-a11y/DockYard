@@ -89,8 +89,36 @@ matched, the 14 migrations were recorded, and
 the original plaintext.
 
 Limitations of this rehearsal: it swapped binaries, not container images. The
-previous release image could not be rebuilt in this environment because the Go
-module proxy was unreachable from the image build, so the Compose/image swap in
-step 3 above remains untested as an image-to-image operation. The schema,
-configuration and data path are identical to the image swap because the image
-runs the same binaries with the same `DATABASE_URL` and key file.
+image swap was rehearsed separately (below).
+
+## Image-to-image rehearsal (17 December 2026)
+
+The previous image was built from the `2da6501` worktree
+(`sha256:63c40d63873ad33e2117d168da720b704ff2937314712cf3c0aa16e08287cd5d`,
+Go 1.26.12). The candidate image was built from the certification tree with the
+production Compose file inside a disposable Docker-in-Docker container, using a
+throwaway database and key, on separate loopback ports.
+
+1. Started the Compose stack with the previous image (`DOCKYARD_VERSION=prev`).
+   Registered an administrator, created a Git-backed project, one managed
+   volume, one secret and one service, and deployed it to `RUNNING`; the proxy
+   served the application.
+2. Took a backup with `scripts/backup.sh`. The manifest recorded 1 user, 1
+   organization, 1 project, 1 deployment, 1 environment variable and 7 audit
+   rows.
+3. Changed `DOCKYARD_VERSION` to the candidate tag and ran `docker compose up -d
+   --no-build`. The three Dockyard containers were recreated from the new image
+   (`sha256:6e5be2bb…`); the API applied `0015_cache_reclaims.sql` at startup.
+4. Verified after the swap: password login, the project, the managed volume,
+   the secret listed as redacted and revealed only through `?reveal=true`, a new
+   deployment accepted as `202 QUEUED`, `GET /api/system/diagnostics` answering,
+   and the running application still served through the proxy. The API reported
+   Go 1.27.5.
+5. Restored the same backup into a separate database. Row counts matched
+   (1/1/1/1/1/0/7), 14 migrations were recorded, and `dockyard-keys verify`
+   reported `verified: 1 records decrypt with key version 1`.
+
+A later image containing the infrastructure-proposal fix
+(`sha256:f822df0c…`) was swapped into the same stack for the browser and cache
+rehearsals. The host installation was not upgraded by this procedure; the
+rehearsal ran only in the disposable stack.

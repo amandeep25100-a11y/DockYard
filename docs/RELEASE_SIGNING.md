@@ -14,6 +14,7 @@ the release identity together:
 | `subject_value` | The immutable digest or image id |
 | `version`, `commit` | The source revision |
 | `image`, `image_id`, `image_digest` | The artifact identity from the manifest |
+| `build.go_version`, `build.platform` | Go version and target platform read from the built API binary; both are required |
 | `sbom_sha256` | sha256 of `go.cdx.json`, `frontend.cdx.json`, `image.cdx.json` |
 | `scanners` | `govulncheck`, Trivy version, image and frontend scan results |
 | `artifacts` | sha256 of every JSON artifact in the manifest |

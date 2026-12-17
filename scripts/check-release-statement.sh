@@ -64,6 +64,29 @@ for key in ("image_scan_high_critical", "frontend_scan_high_critical"):
     if scanners.get(key) not in ("pass",):
         problems.append(f"scanner result {key} in the statement is {scanners.get(key)!r}, not 'pass'")
 
+# 5. Required identity and build fields must be non-empty.
+for key in ("statement_version", "subject", "subject_value", "version", "commit", "image", "image_id"):
+    if not statement.get(key):
+        problems.append(f"required field {key} is empty")
+if statement.get("version") != manifest.get("version"):
+    problems.append("statement version does not match the manifest")
+if statement.get("commit") != manifest.get("commit"):
+    problems.append("statement commit does not match the manifest")
+if statement.get("image") != manifest.get("image"):
+    problems.append("statement image does not match the manifest")
+if statement.get("image_id") != manifest.get("image_id"):
+    problems.append("statement image_id does not match the manifest")
+build = statement.get("build") or {}
+if not build.get("go_version"):
+    problems.append("build.go_version is empty")
+if not build.get("platform"):
+    problems.append("build.platform is empty")
+manifest_build = manifest.get("build") or {}
+if build.get("go_version") != manifest_build.get("go_version"):
+    problems.append("build.go_version does not match the manifest")
+if build.get("platform") != manifest_build.get("platform"):
+    problems.append("build.platform does not match the manifest")
+
 if problems:
     print("release statement check FAILED:", file=sys.stderr)
     for p in problems:

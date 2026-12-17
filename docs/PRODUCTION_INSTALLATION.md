@@ -145,7 +145,7 @@ project name. Application containers and images are not removed by `down`.
 ## What was verified
 
 On 10 December 2026, on this host, with Docker 27 and Compose v2, using a
-throwaway Compose project (`dockyard-selftest`) on ports 18090/18080/15543:
+throwaway Compose project (`dockyard-selftest`) on ports 18090/18080/15543. Rows dated 17 December 2026 were added from rehearsals in a disposable Docker-in-Docker stack:
 
 | Check | Result |
 |---|---|
@@ -164,7 +164,7 @@ throwaway Compose project (`dockyard-selftest`) on ports 18090/18080/15543:
 | Deployment runs inside the container install | **verified** — worker rebuilt and deployed a real application, readiness passed, routing answered |
 | Clean teardown of the test project | **verified** — containers and both test volumes removed |
 | A deployment that reaches `RUNNING` in this container install | **verified** — `scripts/acceptance.sh` deploys, redeploys and rolls back a Git-backed application |
-| Host reboot recovery | **not verified** — see [DOCKER_RECOVERY.md](DOCKER_RECOVERY.md) |
+| Host reboot recovery | **not verified** — a host reboot was not tested; a Docker daemon restart was rehearsed in a disposable stack — see [DOCKER_RECOVERY.md](DOCKER_RECOVERY.md) |
 | Backup and restore | **verified** — `scripts/backup.sh` / `scripts/restore.sh`, restored into a separate database and a new volume, checksums and row counts compared |
-| Upgrade from one release to the next | **verified** at binary and schema level from `2da6501` (schema `0014`) to the current tree (schema `0015`); the image-to-image swap was not run — see [UPGRADING.md](UPGRADING.md) |
+| Upgrade from one release to the next | **verified** — binary and schema rehearsal from `2da6501` (schema `0014`) to the current tree (schema `0015`), plus an image-to-image swap in a disposable Docker-in-Docker stack; a host Compose upgrade was not run — see [UPGRADING.md](UPGRADING.md) |
 | TLS and certificate provisioning | **not tested here** — the terminator is external |

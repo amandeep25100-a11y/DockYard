@@ -47,6 +47,22 @@ IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
 echo "id $IMAGE_ID"
 [ -n "$DIGEST" ] && echo "digest $DIGEST" || echo "no registry digest: the image has not been pushed"
 
+step "build metadata"
+BUILD_META_DIR="$OUT/.build-metadata"
+rm -rf "$BUILD_META_DIR"
+mkdir -p "$BUILD_META_DIR"
+CID="$(docker create "$IMAGE")"
+docker cp "$CID:/usr/local/bin/dockyard-api" "$BUILD_META_DIR/dockyard-api"
+docker rm "$CID" >/dev/null
+GO_VERSION="$("$GO_BIN" version -m "$BUILD_META_DIR/dockyard-api" | awk 'NR==1{print $2}')"
+GO_OS="$("$GO_BIN" version -m "$BUILD_META_DIR/dockyard-api" | grep -o 'GOOS=[A-Za-z0-9]*' | head -1 | cut -d= -f2)"
+GO_ARCH="$("$GO_BIN" version -m "$BUILD_META_DIR/dockyard-api" | grep -o 'GOARCH=[A-Za-z0-9]*' | head -1 | cut -d= -f2)"
+rm -rf "$BUILD_META_DIR"
+GO_PLATFORM="${GO_OS}/${GO_ARCH}"
+echo "go $GO_VERSION $GO_PLATFORM"
+[ -n "$GO_VERSION" ] || { echo "release blocked: could not determine Go version from the built API binary" >&2; exit 1; }
+[ -n "$GO_OS" ] && [ -n "$GO_ARCH" ] || { echo "release blocked: could not determine platform from the built API binary" >&2; exit 1; }
+
 step "SBOM"
 DOCKYARD_VERSION="$VERSION" ./scripts/sbom.sh "$OUT/sbom" "$IMAGE"
 
@@ -131,9 +147,10 @@ cat "$OUT/checksums.txt"
 
 step "manifest"
 python3 - "$OUT" "$IMAGE" "$IMAGE_ID" "$DIGEST" "$VERSION" "$COMMIT" "$SCAN_STATUS" \
-  "$IMAGE_SCAN" "$FRONTEND_SCAN" "${TRIVY_VERSION:-}" "${TRIVY_DB_UPDATED:-}" <<'PY'
+  "$IMAGE_SCAN" "$FRONTEND_SCAN" "${TRIVY_VERSION:-}" "${TRIVY_DB_UPDATED:-}" \
+  "${GO_VERSION}" "${GO_PLATFORM}" <<'PY'
 import json, os, sys
-out, image, image_id, digest, version, commit, scan, image_scan, frontend_scan, trivy_version, trivy_db = sys.argv[1:12]
+out, image, image_id, digest, version, commit, scan, image_scan, frontend_scan, trivy_version, trivy_db, go_version, go_platform = sys.argv[1:14]
 manifest = {
     "version": version,
     "commit": commit,
@@ -145,6 +162,10 @@ manifest = {
     "frontend_scan_high_critical": frontend_scan,
     "trivy_version": trivy_version or None,
     "trivy_db_updated_at": trivy_db or None,
+    "build": {
+        "go_version": go_version or None,
+        "platform": go_platform or None,
+    },
     "artifacts": {},
 }
 for line in open(os.path.join(out, "checksums.txt")):

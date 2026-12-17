@@ -38,14 +38,44 @@ See `docs/BUILD_CACHE.md`, `docs/RELEASE_SIGNING.md`, `docs/DIAGNOSTICS.md` and
   memory and pool values to ordinary members.
 - The Go module and image builder use Go 1.27.5. Go 1.27.4 had five reachable
   standard-library vulnerabilities (`govulncheck`).
+- The release manifest and signed statement now record `build.go_version` and
+  `build.platform`, read from the built API binary with `go version -m`. The
+  statement check fails when a required identity or build field is empty.
+
+### Fixed
+
+- Infrastructure repair proposals recorded by reconciliation no longer carry a
+  deployment id. A `network_missing` finding from a live deployment now appears
+  in `GET /api/infrastructure/repair-proposals` and on the Infrastructure page
+  instead of being hidden from the list and left out of duplicate detection.
 
 ### Verified
 
-- Full signed release gate and the production acceptance suite against this
-  tree, including build-cache inventory and diagnostics steps.
+- Full signed release gate against this tree, including build-cache inventory
+  and diagnostics steps; the production acceptance suite passed on `a368c99`
+  before the gap-closing changes.
 - Upgrade rehearsal from `2da6501` (schema `0014`) to this tree (schema `0015`):
   login, project, volume association, secret decryption and a new deployment
   survived; the backup restored into a separate database with matching rows.
+- Image-to-image upgrade rehearsal in a disposable Docker-in-Docker stack: the
+  `2da6501` image swapped to the candidate image, schema `0014` to `0015`,
+  login, project, volume and redacted secret survived, a new deployment was
+  accepted, the proxy served the application and diagnostics answered. The
+  backup restored into a separate database with matching row counts and the
+  stored secret decrypted with the same key.
+- Disposable Docker daemon restart: readiness reported `degraded` with Docker
+  unreachable, `docker_unavailable` was recorded and closed by verified
+  re-observation, the managed volume kept the same marker checksum, a running
+  deployment failed with its exit reason instead of staying `RUNNING`, and a
+  build interrupted by the restart failed with the lease-expired reason while
+  its replacement deployment reached `RUNNING`.
+- Browser-tested infrastructure repair approve and execute (`network_missing`
+  recreated and verified) and build-cache confirmation and measured reclamation
+  (80.1 MiB reclaimed, volumes, images and containers intact) against the
+  disposable engine.
+- Trivy vulnerability database refreshed on 13 December 2026
+  (`UpdatedAt 2026-12-13T07:11:10Z`); the manifest records the database
+  timestamp used by the scans.
 
 ## [Unreleased] — drift inventory closed for this installation
 

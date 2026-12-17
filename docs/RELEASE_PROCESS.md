@@ -104,7 +104,7 @@ No finding was suppressed, ignored or filtered by identifier.
 `scripts/release-check.sh` writes `dist/release/`:
 
 ```
-manifest.json          version, commit, image id, image digest, scan status, checksums
+manifest.json          version, commit, image id, image digest, scan status, build metadata, checksums
 checksums.txt          sha256 of every SBOM
 sbom/go.cdx.json
 sbom/frontend.cdx.json
