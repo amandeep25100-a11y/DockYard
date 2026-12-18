@@ -12,6 +12,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
 OUT="$DIR/dist/release"
 mkdir -p "$OUT"
+# Never leave an earlier release's signed metadata in place while a new gate
+# run is in progress or after it fails.
+rm -f "$OUT/manifest.json" "$OUT/release-statement.json" "$OUT/signing.json" \
+  "$OUT/release-statement.sigstore.json" "$OUT/checksums.txt"
 IMAGE="${DOCKYARD_IMAGE:-dockyard/dockyard:local}"
 VERSION="${DOCKYARD_VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -41,7 +45,9 @@ docker compose -f deploy/compose.production.yml config >/dev/null
 echo "valid"
 
 step "production image"
-docker build -q -f deploy/Dockerfile -t "$IMAGE" . >/dev/null
+# Rebuild from scratch so `apk upgrade` in the runtime stage cannot reuse a
+# cached layer that predates a published security fix.
+docker build -q --no-cache --pull -f deploy/Dockerfile -t "$IMAGE" . >/dev/null
 DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" 2>/dev/null || true)"
 IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
 echo "id $IMAGE_ID"
@@ -95,7 +101,7 @@ fi
 if command -v trivy >/dev/null 2>&1; then
   TRIVY_VERSION="$(trivy --version | awk 'NR==1{print $2}')"
   set +e
-  trivy image --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --severity HIGH,CRITICAL --ignore-unfixed=false \
+  trivy image --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed=false \
     --format json --output "$OUT/trivy-image.json" "$IMAGE" 2>"$OUT/trivy-image.err"
   SCAN_EXIT=$?
   set -e
@@ -119,7 +125,7 @@ step "frontend dependency scan"
 FRONTEND_SCAN="not_run"
 if command -v trivy >/dev/null 2>&1; then
   set +e
-  trivy fs --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --scanners vuln --include-dev-deps --severity HIGH,CRITICAL \
+  trivy fs --quiet --timeout 20m "${TRIVY_EXTRA[@]}" --exit-code 1 --scanners vuln --include-dev-deps --severity HIGH,CRITICAL \
     --format json --output "$OUT/trivy-frontend.json" web/ 2>"$OUT/trivy-frontend.err"
   FE_EXIT=$?
   set -e
@@ -140,8 +146,6 @@ fi
 step "checksums"
 # Only the SBOMs are covered here. The manifest is written after this step and
 # references these checksums; it cannot contain its own hash.
-rm -f "$OUT/manifest.json" "$OUT/release-statement.json" "$OUT/signing.json" \
-  "$OUT/release-statement.sigstore.json"
 ( cd "$OUT" && find sbom -type f -name '*.json' -print0 | sort -z | xargs -0 sha256sum > checksums.txt )
 cat "$OUT/checksums.txt"
 
