@@ -230,6 +230,39 @@ print(s.getsockname()[1])
 s.close()
 PY
 }
+
+# A pre-existing Compose project represented only by its network must be
+# refused too, before Compose or cleanup can touch it.
+EXISTING_PROJECT="dockyard-accept-existing-$NS"
+EXISTING_NETWORK="${EXISTING_PROJECT}_default"
+docker network create --label "com.docker.compose.project=$EXISTING_PROJECT" \
+  --label "com.docker.compose.network=default" "$EXISTING_NETWORK" >/dev/null
+CLEAN_NETWORKS+=("$EXISTING_NETWORK")
+API_PORT=$(free_port)
+PROXY_PORT=$(free_port)
+PG_PORT=$(free_port)
+GIT_PORT=$(free_port)
+before_dirs=$(find /tmp -maxdepth 1 -mindepth 1 -name 'dockyard-accept.*' 2>/dev/null | wc -l)
+set +e
+out=$(DOCKYARD_ACCEPT_LOCK_FILE="$TMP/existing.lock" \
+  DOCKYARD_ACCEPT_PROJECT="$EXISTING_PROJECT" \
+  DOCKYARD_ACCEPT_API_ADDR="127.0.0.1:$API_PORT" \
+  DOCKYARD_ACCEPT_PROXY_ADDR="127.0.0.1:$PROXY_PORT" \
+  DOCKYARD_ACCEPT_POSTGRES_ADDR="127.0.0.1:$PG_PORT" \
+  DOCKYARD_ACCEPT_GIT_PORT="$GIT_PORT" \
+  bash scripts/acceptance.sh 2>&1)
+status=$?
+set -e
+[ "$status" = 2 ] || fail "existing network project invocation exited $status, want 2: $out"
+case "$out" in
+  *"already exists on this host"*) ;;
+  *) fail "existing network project was not refused: $out" ;;
+esac
+after_dirs=$(find /tmp -maxdepth 1 -mindepth 1 -name 'dockyard-accept.*' 2>/dev/null | wc -l)
+[ "$after_dirs" = "$before_dirs" ] || fail "existing network refusal created temporary state"
+docker network inspect "$EXISTING_NETWORK" >/dev/null 2>&1 || fail "existing project network was removed"
+ok "pre-existing Compose project network is refused and preserved"
+
 API_PORT=$(free_port)
 PROXY_PORT=$(free_port)
 PG_PORT=$(free_port)

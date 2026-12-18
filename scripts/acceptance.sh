@@ -134,9 +134,18 @@ check_free_addr "git server" "127.0.0.1:$GIT_PORT" DOCKYARD_ACCEPT_GIT_PORT
 # Refuse to take over a Compose project that already exists on this host. With
 # the unique default above this is normally empty; an explicit override must not
 # point at another project's containers or volumes.
-existing_containers=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-existing_volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-if [ -n "$existing_containers" ] || [ -n "$existing_volumes" ]; then
+# A failed Docker query is an unknown state, not an empty project: refuse it
+# instead of assuming the name is free.
+if ! existing_containers=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null); then
+  refuse "cannot list containers for Compose project $PROJECT; refusing to assume the name is free"
+fi
+if ! existing_volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null); then
+  refuse "cannot list volumes for Compose project $PROJECT; refusing to assume the name is free"
+fi
+if ! existing_networks=$(docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null); then
+  refuse "cannot list networks for Compose project $PROJECT; refusing to assume the name is free"
+fi
+if [ -n "$existing_containers" ] || [ -n "$existing_volumes" ] || [ -n "$existing_networks" ]; then
   refuse "Compose project $PROJECT already exists on this host; leave it untouched and choose a unique DOCKYARD_ACCEPT_PROJECT"
 fi
 
@@ -283,9 +292,24 @@ SQL
   OWNED_VOLUMES+=("${docker_name}|${INSTANCE_ID}|${PID}|${volume_id}")
 }
 
+restore_original_key() {
+  [ -n "${WORK:-}" ] && [ -f "$WORK/keyring.orig" ] || return 0
+  if [ -f deploy/secrets/encryption.key ] && ! cmp -s "$WORK/keyring.orig" deploy/secrets/encryption.key; then
+    # Keep the acceptance keyring in the inspection directory before the
+    # operator's original keyring is put back.
+    cp deploy/secrets/encryption.key "$WORK/encryption.key.acceptance" || return 1
+    chmod 600 "$WORK/encryption.key.acceptance" || return 1
+  fi
+  cp "$WORK/keyring.orig" deploy/secrets/encryption.key || return 1
+  chmod 600 deploy/secrets/encryption.key || return 1
+}
+
 cleanup() {
   local status=$?
-  trap - EXIT INT TERM HUP
+  # Ignore further signals while cleanup runs: a second signal must not stop
+  # cleanup halfway or release the lock before cleanup finishes.
+  trap '' INT TERM HUP
+  trap - EXIT
   if [ "${CLEANUP_DONE:-0}" = 1 ]; then
     exit "$status"
   fi
@@ -295,9 +319,11 @@ cleanup() {
     wait "$GIT_SERVER_PID" 2>/dev/null || true
   fi
   if [ "${DOCKYARD_ACCEPT_KEEP:-0}" = "1" ]; then
+    restore_original_key || echo "   could not restore the original encryption key" >&2
     echo "keeping the stack and ${WORK:-temporary files} for inspection"
     if [ -n "${WORK:-}" ] && [ -f "$WORK/keyring.orig" ]; then
       echo "original encryption key backup: $WORK/keyring.orig"
+      [ -f "$WORK/encryption.key.acceptance" ] && echo "acceptance rotation keyring: $WORK/encryption.key.acceptance"
     fi
   else
     # Verify and remove only this run's application containers while its own
@@ -310,9 +336,7 @@ cleanup() {
     if [ "${#COMPOSE[@]}" -gt 0 ]; then
       "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
     fi
-    if [ -n "${WORK:-}" ] && [ -f "$WORK/keyring.orig" ]; then
-      cp "$WORK/keyring.orig" deploy/secrets/encryption.key
-    fi
+    restore_original_key || echo "   could not restore the original encryption key" >&2
     if [ -n "${WORK:-}" ]; then
       rm -rf -- "$WORK"
     fi
@@ -482,7 +506,9 @@ EOF
   && git -c user.email=accept@example.test -c user.name=acceptance commit -qm v1 )
 git clone -q --bare "$WORK/repo" "$WORK/serve/app.git"
 git -C "$WORK/serve/app.git" update-server-info
-( cd "$WORK/serve" && exec python3 -m http.server "$GIT_PORT" --bind 127.0.0.1 >"$WORK/git.log" 2>&1 ) &
+# Close the lock descriptor in the long-lived background server so an
+# interrupted run cannot leave the lock held by an orphan child.
+( exec 9>&-; cd "$WORK/serve" && exec python3 -m http.server "$GIT_PORT" --bind 127.0.0.1 >"$WORK/git.log" 2>&1 ) &
 GIT_SERVER_PID=$!
 sleep 1
 curl -fsS -o /dev/null "http://127.0.0.1:$GIT_PORT/app.git/info/refs?service=git-upload-pack" || fail "git server did not start"
