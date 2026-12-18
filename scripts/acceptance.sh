@@ -22,13 +22,19 @@
 # Acceptance addresses are independent of the production addresses in
 # deploy/.env (which is read for credentials and copied to a temporary file,
 # never modified):
-#   DOCKYARD_ACCEPT_PROJECT        Compose project (default dockyard-accept)
+#   DOCKYARD_ACCEPT_PROJECT        Compose project (default dockyard-accept-<run id>)
 #   DOCKYARD_ACCEPT_VERSION        image tag (default acceptance)
 #   DOCKYARD_ACCEPT_API_ADDR       API bind/URL (default 127.0.0.1:18190)
 #   DOCKYARD_ACCEPT_PROXY_ADDR     proxy bind/URL (default 127.0.0.1:18180)
 #   DOCKYARD_ACCEPT_POSTGRES_ADDR  PostgreSQL bind/host (default 127.0.0.1:15532)
 #   DOCKYARD_ACCEPT_PUBLIC_HOST    application host suffix (default localhost)
 #   DOCKYARD_ACCEPT_GIT_PORT       test Git HTTP port (default 18099)
+#   DOCKYARD_ACCEPT_LOCK_FILE      host lock file (default /tmp/dockyard-acceptance.lock)
+#
+# One acceptance run holds a host-wide lock. A second concurrent run is refused
+# before it creates files, changes state or invokes Compose. Cleanup verifies the
+# ownership labels of the exact volume records this run created and preserves
+# anything it cannot prove it owns.
 #
 # An occupied acceptance port is refused before Compose is touched.
 set -euo pipefail
@@ -37,16 +43,30 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PATH="$ROOT/.toolchain/go/bin:$PATH"
 
-PROJECT="${DOCKYARD_ACCEPT_PROJECT:-dockyard-accept}"
-if [ "$PROJECT" = "dockyard" ]; then
-  echo "refusing: $PROJECT is the production Compose project; this run deletes its volumes" >&2
-  exit 2
-fi
-
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 refuse() { printf '\nREFUSED: %s\n' "$1" >&2; exit 2; }
 ok()   { printf '   ok: %s\n' "$1"; }
+
+# shellcheck source=scripts/acceptance-lib.sh
+. "$ROOT/scripts/acceptance-lib.sh"
+
+# A unique run identifier gives both this run's application project slug and
+# its default Compose project a fresh identity. It is bounded and uses only
+# lowercase hex letters and digits.
+RUN_ID="$(acceptance_new_run_id)"
+SLUG="$(acceptance_project_slug "$RUN_ID")"
+acceptance_valid_slug "$SLUG" || refuse "generated project slug '$SLUG' is invalid"
+PROJECT="${DOCKYARD_ACCEPT_PROJECT:-dockyard-accept-${RUN_ID}}"
+case "$PROJECT" in
+  dockyard|dockyard-accept|dockyard-selftest|dock_yard)
+    refuse "$PROJECT is an existing shared Compose project; choose a unique DOCKYARD_ACCEPT_PROJECT" ;;
+esac
+
+# Acquire the host-side lock before any temporary file, state change or
+# Compose invocation. Process exit releases the lock automatically.
+LOCK_FILE="${DOCKYARD_ACCEPT_LOCK_FILE:-/tmp/dockyard-acceptance.lock}"
+acceptance_lock_acquire "$LOCK_FILE" || exit 2
 
 BASE_ENV="${DOCKYARD_ACCEPT_BASE_ENV:-$ROOT/deploy/.env}"
 [ -f "$BASE_ENV" ] || refuse "missing $BASE_ENV; copy deploy/.env.production.example to deploy/.env first"
@@ -111,12 +131,198 @@ check_free_addr "proxy" "$PROXY_ADDR" DOCKYARD_ACCEPT_PROXY_ADDR
 check_free_addr "PostgreSQL" "$POSTGRES_ADDR" DOCKYARD_ACCEPT_POSTGRES_ADDR
 check_free_addr "git server" "127.0.0.1:$GIT_PORT" DOCKYARD_ACCEPT_GIT_PORT
 
+# Refuse to take over a Compose project that already exists on this host. With
+# the unique default above this is normally empty; an explicit override must not
+# point at another project's containers or volumes.
+existing_containers=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+existing_volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+if [ -n "$existing_containers" ] || [ -n "$existing_volumes" ]; then
+  refuse "Compose project $PROJECT already exists on this host; leave it untouched and choose a unique DOCKYARD_ACCEPT_PROJECT"
+fi
+
 API="http://${API_ADDR}"
 PROXY="http://${PROXY_ADDR}"
 PG_CONTAINER="${PROJECT}-postgres-1"
 PG_PORT="${POSTGRES_ADDR##*:}"
 PG_BIND_ADDR="${POSTGRES_ADDR%:*}"
 DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_ADDR}/${POSTGRES_DB}?sslmode=disable"
+
+# State used by cleanup. Initialised before the trap so an early signal is safe.
+WORK=""
+JAR=""
+ACCEPT_ENV=""
+GIT_SERVER_PID=""
+PID=""
+INSTANCE_ID=""
+DOCKER_VOLUME=""
+RDOCKER=""
+OWNED_VOLUMES=()
+COMPOSE=()
+CLEANUP_DONE=0
+
+db_instance_id() {
+  docker exec "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \
+    "SELECT value FROM platform_settings WHERE key='instance_id'" 2>/dev/null | head -n 1
+}
+
+container_identity() { # container id or name -> name<TAB>id<TAB>deployment
+  local target=$1 raw
+  raw=$(docker container inspect --format '{{json .}}' "$target" 2>/dev/null) || return 1
+  python3 - "$raw" "$SLUG" <<'PY'
+import json
+import sys
+
+raw, slug = sys.argv[1:3]
+try:
+    info = json.loads(raw)
+except Exception:
+    sys.exit(1)
+labels = ((info.get("Config") or {}).get("Labels")) or {}
+name = (info.get("Name") or "").lstrip("/")
+cid = info.get("Id") or ""
+dep = labels.get("dockyard.deployment") or ""
+if labels.get("dockyard.managed") != "true" or labels.get("dockyard.project") != slug:
+    sys.exit(1)
+if not name or not cid or not dep:
+    sys.exit(1)
+print(f"{name}\t{cid}\t{dep}")
+PY
+}
+
+container_record_owned() { # name docker id deployment id
+  local cname=$1 cid=$2 dep=$3 found
+  found=$(docker exec -i "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -v ON_ERROR_STOP=1 -v cname="$cname" -v cid="$cid" -v pid="$PID" \
+    -v dep="$dep" -v instance="$INSTANCE_ID" -At <<'SQL'
+SELECT 1 FROM containers c
+JOIN deployments d ON d.id=c.deployment_id
+WHERE c.name = :'cname'
+  AND d.project_id = :'pid'::uuid
+  AND d.id::text = :'dep'
+  AND (c.docker_id = '' OR c.docker_id = :'cid')
+  AND (SELECT value FROM platform_settings WHERE key='instance_id') = :'instance'
+LIMIT 1;
+SQL
+) || return 1
+  [ "$found" = "1" ]
+}
+
+remove_app_containers() {
+  [ -n "${SLUG:-}" ] && [ -n "${PID:-}" ] && [ -n "${INSTANCE_ID:-}" ] || return 0
+  [ -n "${PG_CONTAINER:-}" ] || return 0
+  local cid identity cname did dep
+  while IFS= read -r cid; do
+    [ -n "$cid" ] || continue
+    if ! identity=$(container_identity "$cid"); then
+      echo "   preserved container $cid: labels do not prove project $SLUG" >&2
+      continue
+    fi
+    IFS=$'\t' read -r cname did dep <<<"$identity"
+    if ! container_record_owned "$cname" "$did" "$dep"; then
+      echo "   preserved container $cname: no matching record in this acceptance database" >&2
+      continue
+    fi
+    if ! docker rm -f "$did" >/dev/null 2>&1; then
+      echo "   could not remove container $cname" >&2
+    fi
+  done < <(docker ps -aq --filter "label=dockyard.managed=true" \
+    --filter "label=dockyard.project=$SLUG" 2>/dev/null || true)
+}
+
+remove_project_network() {
+  [ -n "${SLUG:-}" ] && [ -n "${PID:-}" ] && [ -n "${INSTANCE_ID:-}" ] || return 0
+  [ -n "${PG_CONTAINER:-}" ] || return 0
+  local network="dockyard-project-$SLUG" found
+  if ! docker network inspect "$network" >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! acceptance_network_owned "$network" "$SLUG"; then
+    echo "   preserved network $network: labels do not prove project $SLUG" >&2
+    return 0
+  fi
+  found=$(docker exec -i "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -v ON_ERROR_STOP=1 -v pid="$PID" -v slug="$SLUG" -v instance="$INSTANCE_ID" -At <<'SQL'
+SELECT 1 FROM projects
+WHERE id = :'pid'::uuid AND slug = :'slug' AND deleted_at IS NULL
+  AND (SELECT value FROM platform_settings WHERE key='instance_id') = :'instance'
+LIMIT 1;
+SQL
+) || found=""
+  if [ "$found" != "1" ]; then
+    echo "   preserved network $network: no matching project record in this acceptance database" >&2
+    return 0
+  fi
+  docker network rm "$network" >/dev/null 2>&1 || echo "   could not remove network $network" >&2
+}
+
+remove_owned_volumes() {
+  local entry name instance project volume
+  if [ "${#OWNED_VOLUMES[@]}" -eq 0 ]; then
+    return 0
+  fi
+  for entry in "${OWNED_VOLUMES[@]}"; do
+    IFS='|' read -r name instance project volume <<<"$entry"
+    acceptance_remove_owned_volume "$name" "$instance" "$project" "$volume" || true
+  done
+}
+
+register_owned_volume() { # docker_name api_volume_id
+  local docker_name=$1 volume_id=$2 row
+  if [ -z "${INSTANCE_ID:-}" ]; then
+    INSTANCE_ID="$(db_instance_id)" || true
+  fi
+  [ -n "${INSTANCE_ID:-}" ] || return 1
+  row=$(docker exec -i "$PG_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -v ON_ERROR_STOP=1 -v vid="$volume_id" -v pid="$PID" -v dname="$docker_name" -At <<'SQL'
+SELECT id::text || '|' || project_id::text || '|' || docker_name
+FROM managed_volumes
+WHERE id = :'vid'::uuid AND project_id = :'pid'::uuid AND status='active';
+SQL
+) || return 1
+  [ "$row" = "${volume_id}|${PID}|${docker_name}" ] || return 1
+  OWNED_VOLUMES+=("${docker_name}|${INSTANCE_ID}|${PID}|${volume_id}")
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM HUP
+  if [ "${CLEANUP_DONE:-0}" = 1 ]; then
+    exit "$status"
+  fi
+  CLEANUP_DONE=1
+  if [ -n "${GIT_SERVER_PID:-}" ]; then
+    kill "$GIT_SERVER_PID" 2>/dev/null || true
+    wait "$GIT_SERVER_PID" 2>/dev/null || true
+  fi
+  if [ "${DOCKYARD_ACCEPT_KEEP:-0}" = "1" ]; then
+    echo "keeping the stack and ${WORK:-temporary files} for inspection"
+    if [ -n "${WORK:-}" ] && [ -f "$WORK/keyring.orig" ]; then
+      echo "original encryption key backup: $WORK/keyring.orig"
+    fi
+  else
+    # Verify and remove only this run's application containers while its own
+    # database is still available to prove each record, then only the exact
+    # managed volumes this run registered after label verification, then only
+    # this run's Compose project.
+    remove_app_containers || true
+    remove_project_network || true
+    remove_owned_volumes || true
+    if [ "${#COMPOSE[@]}" -gt 0 ]; then
+      "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
+    fi
+    if [ -n "${WORK:-}" ] && [ -f "$WORK/keyring.orig" ]; then
+      cp "$WORK/keyring.orig" deploy/secrets/encryption.key
+    fi
+    if [ -n "${WORK:-}" ]; then
+      rm -rf -- "$WORK"
+    fi
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 WORK="$(mktemp -d /tmp/dockyard-accept.XXXXXX)"
 chmod 700 "$WORK"
@@ -184,32 +390,6 @@ export POSTGRES_PORT="$PG_PORT"
 export DATABASE_URL
 export DOCKYARD_COMPOSE_ENV_FILE="$ACCEPT_ENV"
 COMPOSE=(docker compose --env-file "$ACCEPT_ENV" -p "$PROJECT" -f deploy/compose.production.yml)
-GIT_SERVER_PID=""
-
-cleanup() {
-  local status=$?
-  if [ -n "$GIT_SERVER_PID" ]; then kill "$GIT_SERVER_PID" 2>/dev/null || true; fi
-  if [ "${DOCKYARD_ACCEPT_KEEP:-0}" = "1" ]; then
-    echo "keeping the stack and $WORK for inspection"
-  else
-    "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
-    # Application containers are not Compose services. Remove this run's own
-    # containers by label first, then the managed volume they mount; a volume
-    # still attached to a container cannot be removed.
-    for c in $(docker ps -aq --filter "label=dockyard.project=${SLUG:-acceptance}"); do
-      docker rm -f "$c" >/dev/null 2>&1 || true
-    done
-    for v in $(docker volume ls --format '{{.Name}}' --filter name=dockyard-vol-acceptance); do
-      docker volume rm "$v" >/dev/null 2>&1 || true
-    done
-    if [ -f "$WORK/keyring.orig" ]; then
-      cp "$WORK/keyring.orig" deploy/secrets/encryption.key
-    fi
-    rm -rf "$WORK"
-  fi
-  exit $status
-}
-trap cleanup EXIT
 
 json() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
 
@@ -310,17 +490,14 @@ ok "repository reachable at http://127.0.0.1:$GIT_PORT/app.git"
 
 # ---------------------------------------------------------------------------
 step "4. project, managed volume and service"
-# A previous interrupted run can leave a managed volume with the name this test
-# reuses. Remove those first: a name collision would otherwise look like an API
-# failure much later in the run.
-for v in $(docker volume ls --format '{{.Name}}' --filter name=dockyard-vol-acceptance); do
-  docker volume rm "$v" >/dev/null 2>&1 || fail "could not remove leftover volume $v"
-done
-
+# The project slug is generated per run, so the managed volume name is unique
+# and no global name-prefix cleanup is needed or allowed.
+EXPECTED_NAME="Acceptance $RUN_ID"
 PID=$(curl -sS -b "$JAR" -X POST "$API/api/projects" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
-  -d "{\"name\":\"Acceptance\",\"repo_provider\":\"git\",\"repo_url\":\"http://127.0.0.1:$GIT_PORT/app.git\",\"repo_branch\":\"main\"}" | json 'd["id"]')
+  -d "{\"name\":\"$EXPECTED_NAME\",\"repo_provider\":\"git\",\"repo_url\":\"http://127.0.0.1:$GIT_PORT/app.git\",\"repo_branch\":\"main\"}" | json 'd["id"]')
 [ -n "$PID" ] || fail "project was not created"
-SLUG=$(curl -sS -b "$JAR" "$API/api/projects/$PID" | json 'd.get("project",d)["slug"]')
+PROJECT_SLUG=$(curl -sS -b "$JAR" "$API/api/projects/$PID" | json 'd.get("project",d)["slug"]')
+[ "$PROJECT_SLUG" = "$SLUG" ] || fail "project slug '$PROJECT_SLUG' differs from this run's expected slug '$SLUG'"
 ok "project $SLUG"
 
 curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/volumes" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
@@ -328,6 +505,7 @@ curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/volumes" -H 'Content-Type: ap
 [ "$(cat "$WORK/volume.code")" = "201" ] || fail "volume creation returned $(cat "$WORK/volume.code"): $(cat "$WORK/volume.json")"
 VID=$(json 'd["id"]' <"$WORK/volume.json")
 DOCKER_VOLUME=$(curl -sS -b "$JAR" "$API/api/projects/$PID/volumes" | json '[v for v in (d.get("volumes") or d) if v["id"]=="'"$VID"'"][0]["docker_name"]')
+register_owned_volume "$DOCKER_VOLUME" "$VID" || fail "could not register the volume record for isolated cleanup"
 ok "volume $DOCKER_VOLUME"
 
 curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/services" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
@@ -463,6 +641,7 @@ ok "volume backup $(basename "$ARCHIVE")"
 RVID=$(curl -sS -b "$JAR" -X POST "$API/api/projects/$PID/volumes" -H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF" \
   -d '{"name":"restored","description":"restore target"}' | json 'd["id"]')
 RDOCKER=$(curl -sS -b "$JAR" "$API/api/projects/$PID/volumes" | json '[v for v in (d.get("volumes") or d) if v["id"]=="'"$RVID"'"][0]["docker_name"]')
+register_owned_volume "$RDOCKER" "$RVID" || fail "could not register the restored volume record for isolated cleanup"
 ./scripts/volume-restore.sh --backup "$ARCHIVE" --target "$RDOCKER" >/dev/null
 ok "restored into $RDOCKER"
 restored_marker=$(docker run --rm -v "$RDOCKER:/data:ro" alpine:3.20 cat /data/marker)
