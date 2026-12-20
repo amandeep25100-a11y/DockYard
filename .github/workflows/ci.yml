@@ -81,7 +81,7 @@ jobs:
       - name: SBOM
         run: ./scripts/sbom.sh dist/sbom dockyard/dockyard:ci
       - name: Image vulnerability scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: dockyard/dockyard:ci
           format: table
@@ -89,12 +89,13 @@ jobs:
           ignore-unfixed: false
           severity: HIGH,CRITICAL
       - name: Frontend dependency scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: "true"
         with:
           scan-type: fs
           scan-ref: web/
           scanners: vuln
-          include-dev-deps: true
           format: table
           exit-code: "1"
           ignore-unfixed: false
