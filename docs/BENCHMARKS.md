@@ -13,10 +13,10 @@ reused. Raw commands are included so the run can be repeated.
 | Kernel | Linux 7.0.0-44-generic |
 | Docker Engine | 29.9.2 |
 | PostgreSQL | 16.16 (`postgres:16-alpine`, loopback `127.0.0.1:55432`) |
-| Go | 1.27.4 (module targets `go 1.24`) |
+| Go | 1.27.4 at measurement time (the current `go.mod` requires Go 1.27.5) |
 | Bun | 1.4.2 (dashboard bundle only) |
 | Dockyard | 3 processes: API, worker, proxy; 1 worker with 2 build slots |
-| Application under test | `examples/go-api`, Go 1.24 static binary, 1 CPU / 512 MiB limits |
+| Application under test | `examples/go-api` (example module declares Go 1.23), static binary, 1 CPU / 512 MiB limits |
 
 The database, proxy, API, worker and application container all share this host.
 Latency figures are therefore **loopback** figures with a warm page cache; they are

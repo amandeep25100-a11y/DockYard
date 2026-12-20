@@ -3,8 +3,8 @@
 Dockyard's durable state is PostgreSQL: users, sessions, organizations, projects,
 build configurations, deployments, service definitions, encrypted environment
 secrets, repair proposals, remediations, audit records and security events.
-Application images live in Docker; application data does not exist as a managed
-volume yet (see the limitation at the end).
+Application images live in Docker; application data can live in managed volumes,
+which are backed up separately (see [Application volumes](#application-volumes)).
 
 ## Commands
 
@@ -70,8 +70,12 @@ stolen backup must not also hand over the decryption key.
 - Back the key up separately, in a different location from the backups.
 - Restoring with a different key does not corrupt data, but every secret fails
   to decrypt, and deployment preflight that reads those secrets fails.
-- Rotating the key is not implemented yet. Do not generate a new key for an
-  existing installation: the stored secrets become unreadable.
+- Key rotation is implemented with the versioned keyring and `dockyard-keys`
+  (`add`, `rewrite`, `verify`, `retire`); see
+  [docs/SECRETS_MANAGEMENT.md](SECRETS_MANAGEMENT.md). Rotation does not remove
+  the need to back up every key version still needed to decrypt old rows. Do
+  not generate a fresh single key for an existing installation: the stored
+  secrets become unreadable.
 
 ## Verified on 10 December 2026
 
@@ -88,7 +92,7 @@ Against the running PostgreSQL container on this host:
 | Restored secret fails with a different key | **verified** — `secrets: ciphertext could not be authenticated` |
 | Interrupted backup leaves no archive | **not exercised** — the script deletes an empty or failed archive, but a killed process was not tested |
 | Interrupted restore | **not exercised** — single-transaction restore should roll back; the partial database remains |
-| Scheduled/retention policy | **not implemented** |
+| Scheduled/retention policy | **not implemented** — use cron or systemd timers; see the example in [CONTRIBUTOR_ISSUES.md](CONTRIBUTOR_ISSUES.md) Issue 12 as a starting point |
 | Off-host storage | **not implemented** — write the output directory to your own remote storage |
 
 ## Application volumes

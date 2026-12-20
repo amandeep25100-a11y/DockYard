@@ -7,7 +7,7 @@
 
 ## 1. The software
 
-Dockyard is self-hosted software provided under the Apache-2.0 licence, without
+Dockyard is self-hosted software provided under the MIT licence, without
 warranty. The operator of an instance — not the Dockyard project — provides the
 service, controls the data and is responsible for it.
 

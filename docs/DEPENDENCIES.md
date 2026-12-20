@@ -7,8 +7,8 @@ direct dependency, what it does, and what data (if any) leaves the host.
 
 | Module | Version | Purpose | Data sent out |
 |---|---|---|---|
-| `github.com/jackc/pgx/v5` | v5.7.2 | PostgreSQL driver and pool | None |
-| `golang.org/x/crypto` | v0.33.0 | Argon2id password hashing | None |
+| `github.com/jackc/pgx/v5` | v5.13.0 | PostgreSQL driver and pool | None |
+| `golang.org/x/crypto` | v0.61.0 | Argon2id password hashing | None |
 
 Everything else is the Go standard library: `net/http`, `crypto/*`, `log/slog`,
 `html` (escaping, not templating), `encoding/json`, `database/sql`-free pgx access.
@@ -50,6 +50,12 @@ error tracker is integrated.
 ## Update policy
 
 Go modules and web dependencies are pinned in `go.mod`/`web/package.json` (with a
-lockfile). There is no automated vulnerability scanning in CI; `go vet`, the test
-suite and `tsc --noEmit` run instead. Operators should run `govulncheck` and their
-usual dependency scanning before a production deployment.
+lockfile). CI runs `gofmt`, `go vet`, the unit and integration test suites, the
+dashboard typecheck and bundle, and a `security` job that runs `govulncheck`, builds
+the production image, generates a CycloneDX SBOM (`scripts/sbom.sh`), runs Trivy
+against the image and the `web/` lockfile at HIGH and CRITICAL (failing on
+findings), and runs the release-signing self-test with disposable keys. See
+`.github/workflows/ci.yml` and `docs/RELEASE_PROCESS.md`. No hosted CI run had been
+observed on GitHub when this inventory was updated; the workflow defines the
+checks above. Operators should still run `scripts/release-check.sh` and their own
+scanning before a production deployment.
